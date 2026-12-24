@@ -68,6 +68,7 @@ function loadStore(): Store {
 let store: Store = loadStore();
 let generatedDoc = "";
 let notice = "";
+let serverSyncing = false;
 
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch { /* ignore */ } }
 
@@ -256,6 +257,7 @@ export function renderAiMonitorPanel(): string {
       <button id="modal-cancel-btn" class="btn primary" type="button">关闭</button>
     </div>
     ${notice ? `<div class="aim-notice">${escapeHtml(notice)}</div>` : ""}
+    <div class="aim-row"><input id="aim-server-url" class="modal-input" placeholder="监测仪服务器地址 https://…" value="${escapeHtml(localStorage.getItem("mrylabs.aiMonitorServerUrl") || localStorage.getItem("mrylabs.dispatchServerUrl") || "")}" /><input id="aim-server-token" class="modal-input" type="password" placeholder="令牌（可选，不保存）" /><button id="aim-server-sync" class="btn primary" type="button" ${serverSyncing ? "disabled" : ""}>${serverSyncing ? "同步中…" : "连服务器同步三人数据"}</button></div>
     <div class="aim-cards">${PEOPLE.map(renderCard).join("")}</div>
 
     <div class="aim-detail">
@@ -386,6 +388,22 @@ export function bindAiMonitorPanel(rerender: () => void): void {
   const source = document.getElementById("aim-source") as HTMLInputElement | null;
   source?.addEventListener("change", () => { current().source = source.value.trim(); update(); });
 
+  document.getElementById("aim-server-sync")?.addEventListener("click", async () => {
+    const url = (document.getElementById("aim-server-url") as HTMLInputElement | null)?.value.trim().replace(/\/$/, "") || "";
+    const token = (document.getElementById("aim-server-token") as HTMLInputElement | null)?.value || "";
+    if (!url) { notice = "请先填监测仪服务器地址。"; rerender(); return; }
+    localStorage.setItem("mrylabs.aiMonitorServerUrl", url); serverSyncing = true; rerender();
+    try {
+      const r = await fetch(`${url}/api/ai-monitor/people`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j: any = await r.json(); const people = j.people || j.data?.people || j;
+      let n = 0;
+      for (const p of PEOPLE) { const v = people?.[p.id]; if (v && typeof v === "object") { store.people[p.id] = { ...emptyState(), ...v, handoff: { ...emptyState().handoff, ...(v.handoff || {}) } }; n++; } }
+      if (!n) throw new Error("服务器无三人数据");
+      notice = `已连服务器同步 ${n}/3 人数据（${new Date().toLocaleString()}）。`;
+    } catch (e) { notice = `服务器同步失败：${e instanceof Error ? e.message : String(e)}`; }
+    serverSyncing = false; update();
+  });
   document.getElementById("aim-restore-snapshot")?.addEventListener("click", () => {
     store.people.baxter = baxterSnapshot(); notice = "已恢复 Baxter 18:48 快照。"; update();
   });
