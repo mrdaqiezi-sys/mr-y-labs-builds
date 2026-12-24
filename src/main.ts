@@ -95,6 +95,7 @@ import "./styles.css";
 import { csvToHtml, extractDocText, isExtractableDoc, markdownToHtml, renderDocHtml } from "./doc_preview";
 import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
 import { bindAiMonitorPanel, renderAiMonitorPanel } from "./ai_monitor";
+import { bindTodayPanel, loadTodayBoard, renderTodayPanel } from "./today_panel";
 import {
   deleteMryAccount, hasServerTokenEncrypted, loadMryAccount, loadMrySession, loadMrySyncState,
   loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount,
@@ -899,6 +900,10 @@ type ModalMode =
   | {
       // AI 状态监测仪：三人状态/降智风险，数据靠口令上报填入（ai_monitor.ts）。
       kind: "ai-monitor";
+    }
+  | {
+      // Today（今日）：今日任务/阻塞/待验收/日报，数据源同调度台后端。
+      kind: "today";
     }
   | {
       // Server control panel: visible/controllable only with an active
@@ -6538,6 +6543,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("Clash")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
+          <button id="open-today-btn" class="lg-topbar-chip ${modal.kind === "today" ? "active" : ""}" type="button" title="${tHtml("Today：今日任务 / 阻塞 / 待验收 / 日报")}">Today</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
           <button id="open-ai-monitor-btn" class="lg-topbar-chip ${modal.kind === "ai-monitor" ? "active" : ""}" type="button" title="${tHtml("AI 状态监测仪：三人上下文负担与回答质量风险")}">${tHtml("状态监测")}</button>
           ${extTabsHtml}
@@ -14536,6 +14542,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>`;
   }
 
+  if (modal.kind === "today") {
+    return `
+      <div class="${modalOverlayClass()} dp-overlay" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card dispatch-full">
+          ${renderTodayPanel()}
+        </div>
+      </div>`;
+  }
+
   if (modal.kind === "ai-monitor") {
     return `
       <div class="${modalOverlayClass()} dp-overlay" role="dialog" aria-modal="true">
@@ -15864,6 +15879,14 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
               <span class="me-cell-sub">${tHtml("剩余额度、Cookie 有效期总览与一键切换")}</span>
             </span>
             ${collectDashboardAlertItems(state).length > 0 ? `<span class="me-update-badge">${tHtml("{0} 提醒", collectDashboardAlertItems(state).length)}</span>` : ""}
+            <span class="me-cell-arrow">›</span>
+          </button>
+          <button class="me-cell" data-open-today type="button">
+            <span class="me-cell-icon">${ICON_DASHBOARD}</span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">Today · ${tHtml("今日")}</span>
+              <span class="me-cell-sub">${tHtml("今日任务 / 阻塞 / 待验收 / 日报，与电脑端同步")}</span>
+            </span>
             <span class="me-cell-arrow">›</span>
           </button>
           <button class="me-cell" data-open-dispatch type="button">
@@ -19471,6 +19494,10 @@ function render(): void {
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("消息")}</span>
+            </button>
+            <button class="mobile-nav-item ${modal.kind === "today" ? "active" : ""}" data-open-today type="button">
+              <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
+              <span class="mobile-nav-label">Today</span>
             </button>
             <button class="mobile-nav-item ${modal.kind === "dispatch" ? "active" : ""}" data-open-dispatch type="button">
               <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
@@ -24002,6 +24029,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     // Perf: dispatch interactions (search/floor/seat) must coalesce into one
     // rAF render instead of stacking full-DOM rebuilds per keystroke/click.
     bindDispatchBackendPanel(rerenderPreservingScroll);
+  }
+
+  document.querySelectorAll("#open-today-btn, [data-open-today]").forEach((el) => el.addEventListener("click", () => {
+    if (modal.kind === "none") { void setModal({ kind: "today" }); void loadTodayBoard(rerenderPreservingScroll); }
+  }));
+
+  if (modal.kind === "today") {
+    bindTodayPanel(rerenderPreservingScroll, () => {
+      void setModal({ kind: "dispatch" });
+      void loadDispatchBoard(rerenderPreservingScroll);
+    });
   }
 
   document.querySelectorAll("#open-ai-monitor-btn, [data-open-ai-monitor]").forEach((el) => el.addEventListener("click", () => {
