@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
+import { startVoiceCall, toggleVoiceMessage, type GroupVoiceHooks } from "./group_voice";
 
 function localizeProviderName(prov: Pick<ProviderInfo, "name"> | null | undefined): string {
   const raw = prov?.name ?? "";
@@ -19259,6 +19260,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 placeholder="${isMobilePlatform(state.platform) ? t("输入消息，@ 点名…") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
               >${escapeHtml(draftVal)}</textarea>
             </div>
+            <button id="group-voice-msg-btn" class="btn direct-attach-btn" type="button" title="${tHtml("语音消息：点一下录音，再点结束发送")}">🎤</button>
+            <button id="group-voice-call-btn" class="btn direct-attach-btn" type="button" title="${tHtml("语音电话：说话转文字发群聊，成员回复自动朗读")}">📞</button>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? t("发送中…") : t("发送")}</button>
           </div>
         </div>
@@ -23593,6 +23596,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#group-send-btn")?.addEventListener("click", () => {
     void submitGroupMessage();
+  });
+
+  // 群聊语音升级：语音电话（说话转文字+回复朗读连续对话）+ 语音消息录制发送
+  const groupVoiceHooks = (): GroupVoiceHooks => ({
+    groupName: () => resolveEffectiveActiveGroup(state)?.name ?? "群聊",
+    memberNames: () =>
+      (resolveEffectiveActiveGroup(state)?.members ?? []).map((m) => resolveMemberMeta(state, m).alias),
+    sendText: async (text: string) => {
+      const gid = state.activeGroupId;
+      if (!gid) throw new Error("未打开群聊");
+      groupDrafts[gid] = text;
+      await submitGroupMessage();
+    },
+    sendVoiceFile: async (file: File) => {
+      const gid = state.activeGroupId;
+      if (!gid) throw new Error("未打开群聊");
+      await appendGroupFiles([file]);
+      if (!groupDrafts[gid]?.trim()) groupDrafts[gid] = "🎤 语音消息";
+      await submitGroupMessage();
+    },
+    repliesSince: (sinceMs: number) => {
+      const g = resolveEffectiveActiveGroup(state);
+      return (g?.messages ?? [])
+        .filter((m) => m.role === "assistant" && m.createdAtMs >= sinceMs)
+        .map((m) => ({
+          id: m.id,
+          senderName: m.senderName || "成员",
+          content: m.content ?? "",
+          done: m.status === "done" || m.status === "error",
+        }));
+    },
+    notify: (msg: string) => {
+      if (snapshot) snapshot.notice = msg;
+      rerenderPreservingScroll();
+    },
+  });
+  document.querySelector("#group-voice-call-btn")?.addEventListener("click", () => {
+    void startVoiceCall(groupVoiceHooks());
+  });
+  document.querySelector("#group-voice-msg-btn")?.addEventListener("click", (ev) => {
+    void toggleVoiceMessage(groupVoiceHooks(), ev.currentTarget as HTMLElement);
   });
 
   document.querySelector("#theme-toggle-btn")?.addEventListener("click", () => {
