@@ -32,7 +32,7 @@ jobs:
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
           DIEHAO_UPDATE_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_UPDATE_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
-        run: npm run tauri -- build --target universal-apple-darwin --bundles app --config src-tauri/tauri.desktop.conf.json --ci
+        run: test -n "$DIEHAO_UPDATE_PUBLIC_KEY_B64" || { echo "::error::DIEHAO_UPDATE_PUBLIC_KEY_B64 secret is empty; refusing to build an app that cannot verify updates"; exit 1; }; npm run tauri -- build --target universal-apple-darwin --bundles app --config src-tauri/tauri.desktop.conf.json --ci
       - name: Pack macOS DMG and update archive
         run: |
           macos_dir="src-tauri/target/universal-apple-darwin/release/bundle/macos"

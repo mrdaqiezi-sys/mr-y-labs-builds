@@ -17,12 +17,24 @@ const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
   None => "",
 };
 /// 内置更新清单验签公钥（Ed25519, base64）。发布构建时注入
-/// DIEHAO_UPDATE_PUBLIC_KEY_B64；未注入则拒绝安装（fail-closed），
-/// 私钥只保存在发布 CI secret，绝不进仓库/聊天。
-const UPDATE_PUBLIC_KEY_B64: &str = match option_env!("DIEHAO_UPDATE_PUBLIC_KEY_B64") {
+/// DIEHAO_UPDATE_PUBLIC_KEY_B64；注入缺失/为空时用下方内置公钥兜底，
+/// 避免无公钥构建（如隧道首装包）永远无法应用内更新。
+/// 公钥本身公开、随包分发；私钥只保存在发布 CI secret，绝不进仓库/聊天。
+/// 验签失败仍一律拒绝安装（fail-closed）。
+const UPDATE_PUBLIC_KEY_B64_ENV: &str = match option_env!("DIEHAO_UPDATE_PUBLIC_KEY_B64") {
   Some(v) => v,
   None => "",
 };
+const UPDATE_PUBLIC_KEY_B64_FALLBACK: &str = "VgN2IlHn8YZKE0Dyw3/fmVQWeGbgmNIEFf0in9yGBbU=";
+
+fn update_public_key_b64() -> &'static str {
+  let env_key = UPDATE_PUBLIC_KEY_B64_ENV.trim();
+  if env_key.is_empty() {
+    UPDATE_PUBLIC_KEY_B64_FALLBACK
+  } else {
+    env_key
+  }
+}
 const UPDATE_SIGN_PREFIX: &str = "maam-update-v1";
 const RELEASE_REPO_PATH: &str = "/mrdaqiezi-sys/multi-agent-account-manager/releases/download/";
 
@@ -373,7 +385,7 @@ fn verify_update_signature(
     .ok_or_else(|| "更新清单缺少有效 SHA-256，拒绝安装".to_string())?;
   let size = size.filter(|n| *n > 0)
     .ok_or_else(|| "更新清单缺少文件大小，拒绝安装".to_string())?;
-  let key_b64 = UPDATE_PUBLIC_KEY_B64.trim();
+  let key_b64 = update_public_key_b64();
   if key_b64.is_empty() {
     return Err("未配置更新验签公钥，拒绝安装".to_string());
   }
@@ -1372,6 +1384,20 @@ mod tests {
     assert!(is_cross_version_upgrade_allowed("0.9.13", "1.0.0"));
     assert!(is_cross_version_upgrade_allowed("0.9.13", "2.3.4"));
     assert!(is_cross_version_upgrade_allowed("v0.9.13", "v0.9.24"));
+    // 验签公钥永不为空：env 未注入时内置兜底（Mac 0.9.22 隧道包事故回归）
+    assert!(!update_public_key_b64().is_empty());
+    {
+      use base64::Engine as _;
+      let kb = base64::engine::general_purpose::STANDARD
+        .decode(update_public_key_b64()).expect("fallback pubkey base64");
+      assert_eq!(kb.len(), 32);
+    }
+    // 假签名应报签名校验失败，而不是未配置公钥
+    let err = verify_update_signature("9.9.9", "macos",
+      "https://github.com/mrdaqiezi-sys/multi-agent-account-manager/releases/download/v9.9.9/a.tar.gz",
+      Some(&"a".repeat(64)), Some(1), "a.tar.gz",
+      Some(&"A".repeat(88))).unwrap_err();
+    assert!(!err.contains("未配置更新验签公钥"), "unexpected: {err}");
     // 等版本/降级仍拒绝
     assert!(!is_cross_version_upgrade_allowed("0.9.24", "0.9.24"));
     assert!(!is_cross_version_upgrade_allowed("0.9.24", "0.9.13"));
