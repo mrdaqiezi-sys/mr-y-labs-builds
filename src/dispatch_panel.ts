@@ -19,6 +19,8 @@ interface BTask {
 interface Approval {
   id: string; applicant: string; title: string; status: string;
   recommendation: string; cc: string[]; comments: Array<{ actor: string; text: string }>;
+  decidedBy?: string; decisionNote?: string;
+  signature?: string; signedAt?: number; // 姚总手写签字留痕（批准必填）
 }
 interface Report { id: string; workerId: string; date: string; completion: string; blockers: string }
 interface Notif { id: string; kind: string; title: string; status: string; readBy: string[] }
@@ -50,6 +52,7 @@ let search = "";
 let searchFocus = false;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let notice = ""; // slip / brief / errors shown in the notice box
+let signingApprovalId = ""; // 正在签字批准的审批单 id（画布在审批区内展开）
 let importText = "";
 let exportText = "";
 let smartText = "";
@@ -422,11 +425,22 @@ export function renderDispatchBackendPanel(): string {
       </div>
       ${b.approvals.length ? b.approvals.map((a) => `
         <div class="dp-list-row"><strong>${escapeHtml(a.title)}</strong>
-          <span>${escapeHtml(a.applicant)} · ${escapeHtml(approvalLabel[a.status] ?? a.status)}${a.cc.length ? ` · cc ${escapeHtml(a.cc.join(","))}` : ""}${a.comments.length ? ` · ${a.comments.length} 评论` : ""}</span>
+          <span>${escapeHtml(a.applicant)} · ${escapeHtml(approvalLabel[a.status] ?? a.status)}${a.cc.length ? ` · cc ${escapeHtml(a.cc.join(","))}` : ""}${a.comments.length ? ` · ${a.comments.length} 评论` : ""}${a.signature ? ` · ${tHtml("姚总已签字")} ${a.signedAt ? fmtTime(a.signedAt) : ""}` : ""}</span>
           ${a.status === "pending_summary" ? `<button class="mini-btn" data-dp-summarize="${escapeHtml(a.id)}" type="button">${tHtml("汇总→待拍板")}</button>` : ""}
-          ${a.status === "pending_decision" ? `<button class="mini-btn" data-dp-decide="${escapeHtml(a.id)}:allowed" type="button">${tHtml("姚总批准")}</button><button class="mini-btn danger" data-dp-decide="${escapeHtml(a.id)}:disallowed" type="button">${tHtml("驳回")}</button><button class="mini-btn" data-dp-decide="${escapeHtml(a.id)}:revise" type="button">${tHtml("退回修改")}</button>` : ""}
+          ${a.status === "pending_decision" ? `<button class="mini-btn" data-dp-sign="${escapeHtml(a.id)}" type="button">${tHtml("签字批准")}</button><button class="mini-btn danger" data-dp-decide="${escapeHtml(a.id)}:disallowed" type="button">${tHtml("驳回")}</button><button class="mini-btn" data-dp-decide="${escapeHtml(a.id)}:revise" type="button">${tHtml("退回修改")}</button>` : ""}
           ${a.status.startsWith("pending") ? `<button class="mini-btn" data-dp-withdraw="${escapeHtml(a.id)}" type="button">${tHtml("撤回")}</button>` : ""}
-        </div>`).join("") : `<div class="modal-hint">${tHtml("暂无审批单")}</div>`}
+          ${a.signature ? `<span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${escapeHtml(a.signature)}" style="height:36px;max-width:160px;object-fit:contain" /></span>` : ""}
+        </div>
+        ${a.status === "pending_decision" && signingApprovalId === a.id ? `
+        <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
+          <div class="modal-hint">${tHtml("姚总签字批准：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字批准」；未签字不能批准。驳回/退回修改不需签字。")}</div>
+          <canvas id="dp-sign-pad" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
+          <div class="dp-card-actions" style="margin-top:8px">
+            <button class="btn primary" data-dp-sign-confirm="${escapeHtml(a.id)}" type="button">${tHtml("确认签字批准")}</button>
+            <button class="btn" id="dp-sign-clear" type="button">${tHtml("清除重签")}</button>
+            <button class="btn" id="dp-sign-cancel" type="button">${tHtml("取消")}</button>
+          </div>
+        </div>` : ""}`).join("") : `<div class="modal-hint">${tHtml("暂无审批单")}</div>`}
     </section>
     <section class="dp-panel">
       <div class="account-section-title">${tHtml("日报 / 通知（{0} 条）", b.notifications.filter((n) => n.status === "active").length)}</div>
@@ -767,11 +781,64 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
   document.querySelectorAll<HTMLButtonElement>("[data-dp-summarize]").forEach((btn) =>
     btn.addEventListener("click", () => void run(() =>
       invoke("dispatch_summarize_approval", { actor, id: btn.dataset.dpSummarize, recommendation: null }))));
+  // 签字批准：展开画布手写签字，确认时把 PNG data URL 随决定一并提交，
+  // 后端强制批准必须带有效签字并留痕（signature/signed_at）。
+  document.querySelectorAll<HTMLButtonElement>("[data-dp-sign]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      signingApprovalId = signingApprovalId === btn.dataset.dpSign ? "" : (btn.dataset.dpSign ?? "");
+      rerender();
+    }));
+  const signPad = document.querySelector<HTMLCanvasElement>("#dp-sign-pad");
+  let signDrawn = false;
+  if (signPad) {
+    const ctx = signPad.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height);
+      ctx.strokeStyle = "#111827"; ctx.lineWidth = 3; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      let drawing = false; let last: { x: number; y: number } | null = null;
+      const pos = (ev: PointerEvent) => {
+        const r = signPad.getBoundingClientRect();
+        return { x: (ev.clientX - r.left) * (signPad.width / r.width), y: (ev.clientY - r.top) * (signPad.height / r.height) };
+      };
+      signPad.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault(); drawing = true; last = pos(ev);
+        signPad.setPointerCapture(ev.pointerId);
+        ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(last.x + 0.1, last.y + 0.1); ctx.stroke();
+        signDrawn = true;
+      });
+      signPad.addEventListener("pointermove", (ev) => {
+        if (!drawing || !last) return;
+        const cur = pos(ev);
+        ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(cur.x, cur.y); ctx.stroke();
+        last = cur; signDrawn = true;
+      });
+      const stopDraw = () => { drawing = false; last = null; };
+      signPad.addEventListener("pointerup", stopDraw);
+      signPad.addEventListener("pointercancel", stopDraw);
+    }
+  }
+  document.querySelector("#dp-sign-clear")?.addEventListener("click", () => {
+    const ctx = signPad?.getContext("2d");
+    if (signPad && ctx) { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height); }
+    signDrawn = false;
+  });
+  document.querySelector("#dp-sign-cancel")?.addEventListener("click", () => { signingApprovalId = ""; rerender(); });
+  document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-confirm]").forEach((btn) =>
+    btn.addEventListener("click", () => void run(async () => {
+      if (!signPad || !signDrawn) { notice = t("请先手写签字，再确认批准"); return; }
+      const signature = signPad.toDataURL("image/png");
+      signingApprovalId = "";
+      // Boss seat only; backend re-checks role + signature, UI cannot forge it.
+      await invoke("dispatch_decide_approval", {
+        actor: "boss", id: btn.dataset.dpSignConfirm, decision: "allowed", note: null, signature,
+      });
+      notice = t("已签字批准，签字已留痕");
+    })));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-decide]").forEach((btn) =>
     btn.addEventListener("click", () => void run(() => {
       const [id, decision] = (btn.dataset.dpDecide ?? "").split(":");
-      // Boss seat only; backend re-checks role, UI cannot forge it.
-      return invoke("dispatch_decide_approval", { actor: "boss", id, decision, note: null });
+      // 驳回/退回修改不需签字；批准走签字画布（后端同样强制）。
+      return invoke("dispatch_decide_approval", { actor: "boss", id, decision, note: null, signature: null });
     })));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-withdraw]").forEach((btn) =>
     btn.addEventListener("click", () => void run(() =>

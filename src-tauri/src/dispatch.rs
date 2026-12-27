@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
 pub const BOSS_WORKER_ID: &str = "boss";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const MAX_ATTACHMENT_BYTES: i64 = 10 * 1024 * 1024;
 const ATTACHMENT_EXTS: &[&str] = &[
   "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "zip", "docx", "xlsx",
@@ -79,6 +79,9 @@ pub struct Approval {
   pub comments: Vec<Value>,
   pub decided_by: String,
   pub decision_note: String,
+  /// 姚总手写签字（PNG data URL），批准时必填，随决定一并留痕。
+  pub signature: String,
+  pub signed_at: i64,
   pub created_at: i64,
   pub updated_at: i64,
 }
@@ -242,6 +245,22 @@ impl DispatchStore {
         .execute_batch("ALTER TABLE dispatch_workers ADD COLUMN capacity INTEGER NOT NULL DEFAULT 3;")
         .map_err(|e| e.to_string())?;
     }
+    // v3: 签字批准 — signature/signed_at on approvals for pre-existing DBs.
+    for (col, ddl) in [
+      ("signature", "ALTER TABLE dispatch_approvals ADD COLUMN signature TEXT NOT NULL DEFAULT '';"),
+      ("signed_at", "ALTER TABLE dispatch_approvals ADD COLUMN signed_at INTEGER NOT NULL DEFAULT 0;"),
+    ] {
+      let has: bool = conn
+        .prepare("PRAGMA table_info(dispatch_approvals)")
+        .and_then(|mut st| {
+          let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+          Ok(rows.filter_map(Result::ok).any(|c| c == col))
+        })
+        .unwrap_or(false);
+      if !has {
+        conn.execute_batch(ddl).map_err(|e| e.to_string())?;
+      }
+    }
     if version < SCHEMA_VERSION {
       conn
         .execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))
@@ -357,7 +376,8 @@ fn approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
     id: r.get(0)?, applicant: r.get(1)?, title: r.get(2)?, background: r.get(3)?,
     options: strs(&r.get::<_, String>(4)?), recommendation: r.get(5)?, status: r.get(6)?,
     cc: strs(&r.get::<_, String>(7)?), comments: vals(&r.get::<_, String>(8)?),
-    decided_by: r.get(9)?, decision_note: r.get(10)?, created_at: r.get(11)?, updated_at: r.get(12)?,
+    decided_by: r.get(9)?, decision_note: r.get(10)?, signature: r.get(11)?, signed_at: r.get(12)?,
+    created_at: r.get(13)?, updated_at: r.get(14)?,
   })
 }
 fn report_row(r: &rusqlite::Row) -> rusqlite::Result<DailyReport> {
@@ -381,7 +401,7 @@ fn notif_row(r: &rusqlite::Row) -> rusqlite::Result<Notification> {
 
 const WORKER_COLS: &str = "id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at";
 const TASK_COLS: &str = "id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at";
-const APPROVAL_COLS: &str = "id,applicant,title,background,options_json,recommendation,status,cc_json,comments_json,decided_by,decision_note,created_at,updated_at";
+const APPROVAL_COLS: &str = "id,applicant,title,background,options_json,recommendation,status,cc_json,comments_json,decided_by,decision_note,signature,signed_at,created_at,updated_at";
 const REPORT_COLS: &str = "id,worker_id,date,arrangement,progress,completion,blockers,created_at,updated_at";
 const NOTIF_COLS: &str = "id,kind,ref_id,title,body,recipients_json,cc_json,comments_json,attachment_json,status,read_by_json,created_at,updated_at";
 
@@ -890,6 +910,29 @@ pub fn decide_gate(actor_worker: Option<&Worker>, approval: &Approval, decision:
   Ok(())
 }
 
+/// Validate a handwritten-signature PNG data URL from the approval pad.
+/// Approval (allowed) requires one; reject/revise may omit it. Size-capped
+/// so a forged payload cannot bloat dispatch.db.
+pub fn validate_signature(signature: Option<&str>, decision: &str) -> Result<String, String> {
+  let sig = signature.unwrap_or("").trim();
+  if sig.is_empty() {
+    if decision == "allowed" {
+      return Err("批准须先手写签字：请在审批区签字后再批准".into());
+    }
+    return Ok(String::new());
+  }
+  const PREFIX: &str = "data:image/png;base64,";
+  let Some(b64) = sig.strip_prefix(PREFIX) else {
+    return Err("签字格式无效（须为手写签字图片）".into());
+  };
+  if b64.len() < 200 || sig.len() > 512 * 1024
+    || !b64.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+  {
+    return Err("签字无效或过大，请清除后重新签字".into());
+  }
+  Ok(sig.to_string())
+}
+
 #[tauri::command]
 pub fn dispatch_decide_approval(
   webview: tauri::Webview,
@@ -898,6 +941,7 @@ pub fn dispatch_decide_approval(
   id: String,
   decision: String,
   note: Option<String>,
+  signature: Option<String>,
 ) -> Result<Approval, String> {
   guard(&webview)?;
   store.ready()?;
@@ -905,13 +949,17 @@ pub fn dispatch_decide_approval(
   let a = get_approval(&conn, &id)?;
   let actor_worker = get_worker(&conn, &actor).ok();
   decide_gate(actor_worker.as_ref(), &a, &decision)?;
+  let sig = validate_signature(signature.as_deref(), &decision)?;
+  let now = now_ms();
+  let signed_at = if sig.is_empty() { 0 } else { now };
   conn
     .execute(
-      "UPDATE dispatch_approvals SET status=?2,decided_by=?3,decision_note=?4,updated_at=?5 WHERE id=?1",
-      params![id, decision, actor, clean(note.as_deref().unwrap_or(""), 1000), now_ms()],
+      "UPDATE dispatch_approvals SET status=?2,decided_by=?3,decision_note=?4,signature=?5,signed_at=?6,updated_at=?7 WHERE id=?1",
+      params![id, decision, actor, clean(note.as_deref().unwrap_or(""), 1000), sig, signed_at, now],
     )
     .map_err(|e| e.to_string())?;
-  DispatchStore::event(&conn, &actor, "decide_approval", "approval", &id, &decision);
+  let detail = if signed_at > 0 { format!("{decision}（姚总已签字）") } else { decision.clone() };
+  DispatchStore::event(&conn, &actor, "decide_approval", "approval", &id, &detail);
   get_approval(&conn, &id)
 }
 
@@ -1567,7 +1615,7 @@ mod tests {
       id: "a1".into(), applicant: "Baxter".into(), title: "x".into(), background: "".into(),
       options: vec![], recommendation: "".into(), status: "pending_decision".into(),
       cc: vec![], comments: vec![], decided_by: "".into(), decision_note: "".into(),
-      created_at: 0, updated_at: 0,
+      signature: "".into(), signed_at: 0, created_at: 0, updated_at: 0,
     };
     assert!(decide_gate(Some(&boss), &approval, "allowed").is_ok());
     assert!(decide_gate(Some(&worker("agent", "online")), &approval, "allowed").is_err());
@@ -1576,6 +1624,25 @@ mod tests {
     early.status = "pending_summary".into();
     assert!(decide_gate(Some(&boss), &early, "allowed").is_err());
     assert!(decide_gate(Some(&boss), &approval, "maybe").is_err());
+  }
+
+  #[test]
+  fn signature_required_to_approve() {
+    // 批准无签字拒绝；驳回/退回可无签字。
+    assert!(validate_signature(None, "allowed").is_err());
+    assert!(validate_signature(Some(""), "allowed").is_err());
+    assert_eq!(validate_signature(None, "disallowed").unwrap(), "");
+    assert_eq!(validate_signature(None, "revise").unwrap(), "");
+    // 伪造/非 PNG/过短拒绝。
+    assert!(validate_signature(Some("姚总"), "allowed").is_err());
+    assert!(validate_signature(Some("data:image/png;base64,AAAA"), "allowed").is_err());
+    assert!(validate_signature(Some(&format!("data:image/png;base64,{}", "!".repeat(300))), "allowed").is_err());
+    // 合法手写签字 data URL 通过。
+    let ok = format!("data:image/png;base64,{}", "A".repeat(400));
+    assert_eq!(validate_signature(Some(&ok), "allowed").unwrap(), ok);
+    // 超限拒绝。
+    let big = format!("data:image/png;base64,{}", "A".repeat(600 * 1024));
+    assert!(validate_signature(Some(&big), "allowed").is_err());
   }
 
   #[test]
