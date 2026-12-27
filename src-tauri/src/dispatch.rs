@@ -1560,7 +1560,7 @@ mod tests {
   #[test]
   fn approval_only_boss_decides() {
     let store = DispatchStore::open_memory();
-    let conn = store.conn.lock().unwrap();
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
     let boss = get_worker(&conn, BOSS_WORKER_ID).unwrap();
     assert_eq!(boss.role, "boss");
     let approval = Approval {
@@ -1588,7 +1588,7 @@ mod tests {
   #[test]
   fn import_reconciliation() {
     let store = DispatchStore::open_memory();
-    let conn = store.conn.lock().unwrap();
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
     let raw = json!({
       "workers": [
         {"id":"lotus","name":"Lotus","kind":"agent","status":"online"},
@@ -1623,7 +1623,7 @@ mod tests {
   #[test]
   fn seed_seats_and_space_getboard_import() {
     let store = DispatchStore::open_memory();
-    let conn = store.conn.lock().unwrap();
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
     let b = board(&conn).unwrap();
     assert_eq!(b.workers.len(), 9); // 姚总 + 8 空间席位
     assert_eq!(b.workers[0].id, BOSS_WORKER_ID);

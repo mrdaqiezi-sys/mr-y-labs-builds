@@ -530,7 +530,7 @@ pub async fn check_session(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let user_id = data
@@ -896,7 +896,7 @@ pub async fn list_cue_agents(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let mut agents = parse_cue_agents_list(&list_val);
@@ -951,7 +951,7 @@ async fn resolve_session_uid(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let agents = list_val
@@ -1001,7 +1001,7 @@ async fn resolve_session_uid(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   if let Some(uid) = init_val
@@ -1750,7 +1750,7 @@ pub async fn send_and_stream_reply_with_meta(
       ProtocolOutcome::Ok(pair) => pair,
       ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
       ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     };
   let trace = std::env::var("MAAM_CUE_TRACE").as_deref() == Ok("1");
   if trace {
@@ -1775,7 +1775,7 @@ pub async fn send_and_stream_reply_with_meta(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let msg_id = gen_cue_id22();
@@ -2042,7 +2042,7 @@ pub async fn fetch_session_messages(
       ProtocolOutcome::Ok(pair) => pair,
       ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
       ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     };
 
   let mut last_err = None;
@@ -2114,7 +2114,7 @@ pub async fn run_cue_session_listener(
       ProtocolOutcome::Ok(pair) => pair,
       ProtocolOutcome::NeedsAuth(m) => return CueListenerOutcome::NeedsAuth(m),
       ProtocolOutcome::FallbackWebView(m) => return CueListenerOutcome::Disconnected(m),
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { .. } => return CueListenerOutcome::Disconnected("需要审批，监听已断开".to_string()),
     };
 
   let mut ws = match open_cue_socketio_ws(
@@ -2130,7 +2130,7 @@ pub async fn run_cue_session_listener(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return CueListenerOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return CueListenerOutcome::Disconnected(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { .. } => return CueListenerOutcome::Disconnected("需要审批，监听已断开".to_string()),
   };
 
   let mut acc = CueStreamAccumulator::default();

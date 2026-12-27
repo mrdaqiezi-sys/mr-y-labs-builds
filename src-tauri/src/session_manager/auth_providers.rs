@@ -358,7 +358,7 @@ impl SessionManager {
       .find(|(key, _)| key == "nonce")
       .map(|(_, v)| v.into_owned());
     let (pending, expected_nonce) = {
-      let mut state = self.cue_login_state.lock().unwrap();
+      let mut state = self.cue_login_state.lock().unwrap_or_else(|e| e.into_inner());
       let now = std::time::Instant::now();
       state.nonces.retain(|_, p| p.expires_at > now);
       if let Some(ref n) = nonce {
@@ -466,7 +466,7 @@ impl SessionManager {
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
     #[cfg(any(desktop, target_os = "android"))]
     {
-      let mut state = self.cue_login_state.lock().unwrap();
+      let mut state = self.cue_login_state.lock().unwrap_or_else(|e| e.into_inner());
       state.nonces.retain(|_, pending| pending.uuid != uuid);
     }
     let snap = {
@@ -491,7 +491,7 @@ impl SessionManager {
     let Some(nonce) = payload.nonce.as_deref() else {
       return;
     };
-    let entry = self.hark_login_state.lock().unwrap().nonces.remove(nonce);
+    let entry = self.hark_login_state.lock().unwrap_or_else(|e| e.into_inner()).nonces.remove(nonce);
     let Some(PendingHarkLogin { uuid, verifier, region, expires_at, .. }) = entry else {
       return;
     };
@@ -716,7 +716,7 @@ impl SessionManager {
       }
     };
 
-    let (nonce, browser_url) = self.hark_login_state.lock().unwrap().register(uuid, started);
+    let (nonce, browser_url) = self.hark_login_state.lock().unwrap_or_else(|e| e.into_inner()).register(uuid, started);
 
     {
       let mut locked = self.inner.lock().await;
@@ -733,7 +733,7 @@ impl SessionManager {
       .map_err(|e| format!("拉起系统浏览器失败: {e}"))
       .and_then(|r| r);
     if let Err(err) = res {
-      self.hark_login_state.lock().unwrap().nonces.remove(&nonce);
+      self.hark_login_state.lock().unwrap_or_else(|e| e.into_inner()).nonces.remove(&nonce);
       self.finish_hark_oauth_error(app, uuid, err).await;
     }
   }
@@ -781,7 +781,7 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
     {
-      let mut state = self.hark_login_state.lock().unwrap();
+      let mut state = self.hark_login_state.lock().unwrap_or_else(|e| e.into_inner());
       state.nonces.retain(|_, pending| pending.uuid != uuid);
     }
     let snap = {
@@ -919,7 +919,7 @@ impl SessionManager {
       self.ensure_cue_listener(app).await?;
       let (waiter, receiver) = tokio::sync::oneshot::channel();
       {
-        let mut state = self.cue_login_state.lock().unwrap();
+        let mut state = self.cue_login_state.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         state.nonces.retain(|_, pending| pending.expires_at > now && pending.uuid != uuid);
         state.nonces.insert(nonce.clone(), PendingCueLogin {
@@ -936,7 +936,7 @@ impl SessionManager {
       #[cfg(target_os = "android")]
       let open_res = platform::mobile::open_auth_tab(app, &auth_url).await;
       if let Err(err) = open_res {
-        self.cue_login_state.lock().unwrap().nonces.remove(&nonce);
+        self.cue_login_state.lock().unwrap_or_else(|e| e.into_inner()).nonces.remove(&nonce);
         return Err(err);
       }
       let snap = {
@@ -958,7 +958,7 @@ impl SessionManager {
           tokio::time::timeout(BROWSER_LOGIN_TIMEOUT, receiver).await,
           Err(_)
         );
-        mgr_bg.cue_login_state.lock().unwrap().nonces.remove(&nonce_bg);
+        mgr_bg.cue_login_state.lock().unwrap_or_else(|e| e.into_inner()).nonces.remove(&nonce_bg);
         if timed_out {
           let snap = {
             let mut locked = mgr_bg.inner.lock().await;
@@ -1066,7 +1066,7 @@ impl SessionManager {
     })
     .uuid;
     let arc = {
-      let mut locks = self.cue_account_turn_locks.lock().unwrap();
+      let mut locks = self.cue_account_turn_locks.lock().unwrap_or_else(|e| e.into_inner());
       Arc::clone(
         locks
           .entry(base_uuid.clone())
@@ -2604,7 +2604,7 @@ impl SessionManager {
   }
 
   pub(super) fn cancel_pending_dot_oauth_for_uuid(&self, uuid: &str) {
-    let mut guard = self.dot_oauth_pending.lock().unwrap();
+    let mut guard = self.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
     if guard.as_ref().is_some_and(|p| p.uuid == uuid) {
       if let Some(mut pending) = guard.take() {
         if let Some(tx) = pending.cancel_tx.take() {
@@ -2615,7 +2615,7 @@ impl SessionManager {
   }
 
   pub(super) fn take_all_pending_dot_oauth(&self) {
-    let mut guard = self.dot_oauth_pending.lock().unwrap();
+    let mut guard = self.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(mut pending) = guard.take() {
       if let Some(tx) = pending.cancel_tx.take() {
         let _ = tx.send(());
@@ -2777,7 +2777,7 @@ impl SessionManager {
 
     let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
     {
-      let mut guard = self.dot_oauth_pending.lock().unwrap();
+      let mut guard = self.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
       *guard = Some(DotOAuthPending {
         uuid: uuid.clone(),
         state: oauth_state.clone(),
@@ -2812,7 +2812,7 @@ impl SessionManager {
           _ = &mut cancel_rx => break,
           _ = tokio::time::sleep_until(deadline) => {
             {
-              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap();
+              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
               if guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
                 *guard = None;
               }
@@ -2933,7 +2933,7 @@ impl SessionManager {
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.shutdown().await;
             {
-              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap();
+              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
               if guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
                 *guard = None;
               }
@@ -3036,7 +3036,7 @@ impl SessionManager {
       }
       crate::protocol_dot::DotManualCallbackInput::AuthCode { code, state } => {
         let pending = {
-          let guard = self.dot_oauth_pending.lock().unwrap();
+          let guard = self.dot_oauth_pending.lock().unwrap_or_else(|e| e.into_inner());
           guard
             .as_ref()
             .filter(|p| p.uuid == uuid)

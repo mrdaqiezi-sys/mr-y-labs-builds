@@ -2874,7 +2874,7 @@ async fn connect_muse_noise_with_refresh(
         }
         return ProtocolOutcome::FallbackWebView(m);
       }
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     };
 
     let request_id = Uuid::new_v4().hyphenated().to_string();
@@ -7882,7 +7882,7 @@ pub async fn send_side_chat_prompt_with_title(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let clean_title = title.trim();
@@ -8187,7 +8187,7 @@ pub async fn send_group_session_stream_reply(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   if let Some(bound_sid) = bound_thread_url.and_then(parse_muse_session_id_from_thread_url) {
@@ -8283,7 +8283,7 @@ pub async fn send_side_chat_stream_reply(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let clean_title = title.trim();
@@ -8351,7 +8351,7 @@ async fn send_and_stream_reply_in_session(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   send_on_connected_muse(
@@ -8405,7 +8405,7 @@ async fn send_on_connected_muse(
         }
         ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
         ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-        ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+        ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
       }
     }
 
@@ -8579,7 +8579,7 @@ pub async fn resolve_approval_and_resume_in_session_with_auto_approve(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
@@ -8673,7 +8673,7 @@ pub async fn sync_session_reply_or_approval(
     ProtocolOutcome::Ok(c) => c,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
   let empty = HashSet::new();
@@ -9562,7 +9562,7 @@ where
       ProtocolOutcome::Ok(c) => c,
       ProtocolOutcome::NeedsAuth(m) => return MuseStudioOutcome::NeedsAuth(m),
       ProtocolOutcome::FallbackWebView(m) => return MuseStudioOutcome::FailedBeforeSubmit(m),
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { .. } => return MuseStudioOutcome::FailedBeforeSubmit("需要审批".to_string()),
     };
 
   let sid = match params
@@ -9740,7 +9740,7 @@ pub(crate) async fn resolve_studio_muse_approval_and_resume(
         reason: m,
       };
     }
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { .. } => return MuseStudioOutcome::NeedsVerify { session_id: clean_sid.to_string(), request_node_id: request_node_id.to_string(), reason: "需要审批".to_string() },
   };
 
   let sub_body = serde_json::json!({ "delta_stream": true, "session_id": clean_sid }).to_string();
@@ -9899,7 +9899,7 @@ pub(crate) async fn sync_studio_muse_request_result(
         reason: m,
       };
     }
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { .. } => return MuseStudioOutcome::NeedsVerify { session_id: clean_sid.to_string(), request_node_id: request_node_id.to_string(), reason: "需要审批".to_string() },
   };
 
   if let Some(approval) =

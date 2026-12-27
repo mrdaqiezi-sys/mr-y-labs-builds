@@ -2709,7 +2709,7 @@ impl SessionManager {
         })()"#;
         if wv
           .eval_with_callback(eval_script, move |raw| {
-            if let Some(sender) = tx_inner.lock().unwrap().take() {
+            if let Some(sender) = tx_inner.lock().unwrap_or_else(|e| e.into_inner()).take() {
               let _ = sender.send(raw);
             }
           })
@@ -3224,7 +3224,7 @@ impl SessionManager {
       }
       #[cfg(desktop)]
       {
-        *self.download_directory.write().unwrap() = locked.store.settings.download_directory.clone();
+        *self.download_directory.write().unwrap_or_else(|e| e.into_inner()) = locked.store.settings.download_directory.clone();
       }
       self.mark_store_dirty();
       #[cfg(desktop)]

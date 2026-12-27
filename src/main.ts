@@ -75,6 +75,36 @@ function logClientDiagnostic(level: "INFO" | "WARN" | "ERROR", category: string,
   }).catch(() => {});
 }
 
+// Crash recovery: after mount, a frontend exception used to only be logged,
+// leaving a stuck/blank UI with no way out but force-quit. Show a one-tap
+// reload bar instead (throttled, dismissible; data is persisted backend-side).
+let crashBarShownAt = 0;
+function showCrashRecoveryBar(): void {
+  const now = Date.now();
+  if (now - crashBarShownAt < 30000) return;
+  crashBarShownAt = now;
+  try {
+    if (document.getElementById("mry-crash-bar")) return;
+    const bar = document.createElement("div");
+    bar.id = "mry-crash-bar";
+    bar.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:2147483646;background:#1f2937;color:#fff;padding:10px 14px;border-radius:12px;display:flex;gap:10px;align-items:center;font-family:system-ui,sans-serif;font-size:14px;box-shadow:0 8px 30px rgba(0,0,0,.35);max-width:92vw;";
+    const text = document.createElement("span");
+    text.textContent = "界面出现异常，可重新加载恢复（数据不会丢）";
+    const reload = document.createElement("button");
+    reload.type = "button";
+    reload.textContent = "重新加载";
+    reload.style.cssText = "padding:6px 14px;border:0;border-radius:999px;background:#1556E8;color:#fff;cursor:pointer;";
+    reload.onclick = () => location.reload();
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "关闭";
+    close.style.cssText = "padding:6px 10px;border:0;border-radius:999px;background:transparent;color:#cbd5e1;cursor:pointer;";
+    close.onclick = () => bar.remove();
+    bar.append(text, reload, close);
+    document.body.appendChild(bar);
+  } catch { /* recovery UI must never throw */ }
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("error", (ev) => {
     const msg = ev?.error instanceof Error
@@ -82,6 +112,7 @@ if (typeof window !== "undefined") {
       : String(ev?.message || "window error");
     const loc = ev?.filename ? ` (${ev.filename}:${ev.lineno ?? 0})` : "";
     logClientDiagnostic("ERROR", "frontend", `${msg}${loc}`);
+    showCrashRecoveryBar();
   });
   window.addEventListener("unhandledrejection", (ev) => {
     const reason = ev?.reason;
@@ -89,6 +120,7 @@ if (typeof window !== "undefined") {
       ? `${reason.name}: ${reason.message}`
       : String(reason ?? "unhandled rejection");
     logClientDiagnostic("ERROR", "frontend", `unhandledrejection: ${msg}`);
+    showCrashRecoveryBar();
   });
 }
 import "./styles.css";

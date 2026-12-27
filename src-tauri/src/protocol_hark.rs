@@ -1481,7 +1481,7 @@ pub async fn send_and_poll_reply(
       ProtocolOutcome::Ok(c) => c,
       ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
       ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-      ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+      ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     }
   };
 
@@ -1532,7 +1532,7 @@ pub async fn send_and_poll_reply(
         ProtocolOutcome::Ok(c) => c,
         ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
         ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-        ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+        ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
       };
       used_bound = false;
       response_message_id = Uuid::new_v4().hyphenated().to_string();

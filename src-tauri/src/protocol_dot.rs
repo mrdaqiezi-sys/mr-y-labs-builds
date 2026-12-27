@@ -363,7 +363,7 @@ async fn fetch_dot_profiles(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   ProtocolOutcome::Ok(parse_dot_profiles(&val))
 }
@@ -390,7 +390,7 @@ async fn create_dot_profile(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   match parse_single_dot_profile(&val) {
     Some(p) => ProtocolOutcome::Ok(p),
@@ -446,7 +446,7 @@ async fn ensure_dot_messaging_room(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   if let Some(updated) = parse_single_dot_profile(&val) {
     if let Some(rid) = updated.messaging_room_id {
@@ -1434,7 +1434,7 @@ async fn fetch_room_info(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   let mut snap = RoomInfoSnapshot::default();
   if let Some(members) = val.get("members").and_then(|v| v.as_array()) {
@@ -1829,7 +1829,7 @@ async fn send_and_receive_via_messaging_room(
     ProtocolOutcome::Ok(info) => info,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(_) => RoomInfoSnapshot::default(),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let req_id = Uuid::new_v4().to_string();
@@ -1891,7 +1891,7 @@ async fn send_and_receive_via_messaging_room(
       send_fallback_err = Some(err);
       total_limit = Duration::from_secs(15);
     }
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   }
   let started = Instant::now();
   let mut last_pushed = String::new();
@@ -1957,7 +1957,7 @@ async fn send_and_receive_via_messaging_room(
         .unwrap_or_default(),
       Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::NeedsAuth(m),
       Ok(ProtocolOutcome::FallbackWebView(_)) => continue,
-      Ok(ProtocolOutcome::NeedsApproval { .. }) => unreachable!(),
+      Ok(ProtocolOutcome::NeedsApproval { .. }) => continue,
       Err(_) => break,
     };
 
@@ -2170,7 +2170,7 @@ pub async fn poll_room_dot_messages(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   let client = match build_protocol_http_client(proxy_url, 25) {
     Ok(c) => c,
@@ -2199,7 +2199,7 @@ pub async fn poll_room_dot_messages(
       .unwrap_or_default(),
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let mut after_query = meta.sent_msg_id.is_some();
@@ -3454,7 +3454,7 @@ async fn resolve_aeon_thread_via_asb(
       }
     }
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     ProtocolOutcome::FallbackWebView(_) => {}
   }
 
@@ -3473,7 +3473,7 @@ async fn resolve_aeon_thread_via_asb(
       }
     }
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     ProtocolOutcome::FallbackWebView(err) => return ProtocolOutcome::FallbackWebView(err),
   }
 
@@ -3701,7 +3701,7 @@ pub async fn fetch_thread_messages(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   let Some(tid) = bound_thread_url.and_then(extract_thread_id_from_url) else {
     return ProtocolOutcome::Ok((String::new(), Vec::new()));
@@ -3722,7 +3722,7 @@ pub async fn fetch_thread_messages(
     ProtocolOutcome::Ok(v) => v,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   let thread_url = format!("https://chatgpt.com/dots/{tid}");
   ProtocolOutcome::Ok((thread_url, parse_read_thread_messages(&resp)))
@@ -3834,7 +3834,7 @@ async fn send_and_stream_via_asb(
       .map(ToString::to_string),
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let mut buf = String::new();
@@ -4010,7 +4010,7 @@ async fn send_and_stream_with_session(
 
   match fetch_dot_profiles(&client, proxy_url, session).await {
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
     ProtocolOutcome::Ok(profiles) => {
       let mut selected = match select_dot_profile(&profiles, bound_thread_url) {
         Some(p) => p,
@@ -4018,7 +4018,7 @@ async fn send_and_stream_with_session(
           ProtocolOutcome::Ok(p) => p,
           ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
           ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-          ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+          ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
         },
       };
 
@@ -4048,7 +4048,7 @@ async fn send_and_stream_with_session(
         match room_reply {
           ProtocolOutcome::Ok(res) => return ProtocolOutcome::Ok(res),
           ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-          ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+          ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
           ProtocolOutcome::FallbackWebView(err) => {
             if let Some(ref root_tid) = selected.active_root_thread_id {
               return send_and_stream_via_asb(
@@ -4088,7 +4088,7 @@ async fn send_and_stream_with_session(
         ProtocolOutcome::Ok(pair) => pair,
         ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
         ProtocolOutcome::FallbackWebView(_) => return ProtocolOutcome::FallbackWebView(tbo_err),
-        ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+        ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
       };
       return send_and_stream_via_asb(
         &client,
@@ -4119,7 +4119,7 @@ pub async fn send_and_stream_reply_with_meta(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let first = send_and_stream_with_session(
@@ -4170,7 +4170,7 @@ pub async fn send_and_stream_reply_for_studio(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
 
   let mut outcome = send_and_stream_with_session(
@@ -4269,7 +4269,7 @@ pub async fn send_and_stream_reply(
     ProtocolOutcome::Ok(s) => s,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
+    ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval } => return ProtocolOutcome::NeedsApproval { partial_text, thread_url, approval },
   };
   match send_and_stream_with_session(proxy_url, &session, prompt, bound_thread_url, progress_tx, None, false, false, false).await {
     ProtocolOutcome::Ok(res) => ProtocolOutcome::Ok(res.reply),

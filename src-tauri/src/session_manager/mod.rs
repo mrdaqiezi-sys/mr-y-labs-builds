@@ -4126,7 +4126,7 @@ impl SessionManager {
 
   #[cfg(desktop)]
   fn sync_visible_extra_view_ids(&self, locked: &InnerState) {
-    let mut set = self.visible_extra_view_ids.lock().unwrap();
+    let mut set = self.visible_extra_view_ids.lock().unwrap_or_else(|e| e.into_inner());
     set.clear();
     if !locked.desktop_extra_blocked {
       for (key, ..) in &locked.desktop_extra_webviews {

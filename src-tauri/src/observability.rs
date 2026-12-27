@@ -788,25 +788,25 @@ paths /Users/ldjx/Library/Application Support /home/bob/data C:\\Users\\Administ
 
     for idx in 0..10 {
       let line = format_log_line("INFO", "test", &format!("event-{idx} user=a@b.com"));
-      st.log_lock.lock().unwrap().push_back(line);
+      st.log_lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(line);
     }
-    let joined = st.log_lock.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+    let joined = st.log_lock.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>().join("\n");
     assert!(!joined.contains("a@b.com"));
     let tail = truncate_tail_utf8(&joined, 80);
     assert!(tail.len() <= 80);
     assert!(tail.contains("event-9"));
 
     {
-      let mut map = st.feature_counts.lock().unwrap();
+      let mut map = st.feature_counts.lock().unwrap_or_else(|e| e.into_inner());
       map.insert("chat.direct.send".to_string(), 3);
     }
     let taken = take_pending_features(&st);
     assert_eq!(taken.get("chat.direct.send"), Some(&3));
-    assert!(st.feature_counts.lock().unwrap().is_empty());
+    assert!(st.feature_counts.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
 
     TELEMETRY_ENABLED.store(true, Ordering::Relaxed);
     restore_pending_features(&st, taken);
-    assert_eq!(st.feature_counts.lock().unwrap().get("chat.direct.send"), Some(&3));
+    assert_eq!(st.feature_counts.lock().unwrap_or_else(|e| e.into_inner()).get("chat.direct.send"), Some(&3));
 
     let _ = fs::remove_dir_all(&dir);
   }
