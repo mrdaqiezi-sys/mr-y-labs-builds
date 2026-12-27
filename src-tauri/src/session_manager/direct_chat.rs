@@ -1941,6 +1941,7 @@ impl SessionManager {
         remote_id: None,
         note_actions: Vec::new(),
         reply_to_id: None,
+        recalled_at_ms: None,
         task: None,
       };
       let assistant_id = Uuid::new_v4().hyphenated().to_string();
@@ -1966,6 +1967,7 @@ impl SessionManager {
         remote_id: None,
         note_actions: Vec::new(),
         reply_to_id: None,
+        recalled_at_ms: None,
         task: None,
       };
 

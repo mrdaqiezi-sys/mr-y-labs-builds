@@ -709,6 +709,7 @@ export interface GroupChatMessage {
   pendingApproval?: DirectApprovalRequest | null;
   noteActions?: AiNoteActionRecord[];
   replyToId?: string | null;
+  recalledAtMs?: number | null;
   task?: {
     userMsgId: string;
     kind: "reply" | "a2a_relay" | "commander_plan" | "commander_worker" | "commander_summary";

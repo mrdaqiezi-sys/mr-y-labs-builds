@@ -1359,6 +1359,7 @@ impl SessionManager {
             remote_id: Some(m.id),
             note_actions: Vec::new(),
             reply_to_id: None,
+            recalled_at_ms: None,
             task: None,
           });
           dirty = true;

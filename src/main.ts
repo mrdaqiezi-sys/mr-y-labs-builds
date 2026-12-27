@@ -2321,6 +2321,7 @@ const ICON_PIN = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" st
 const ICON_SYNC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
 const ICON_QR_SCAN = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" x2="17" y1="12" y2="12"/></svg>`;
 const ICON_COPY = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const ICON_RECALL = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
 const ICON_QUOTE = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6a4 4 0 0 1-4 4Z"/><path d="M20 17h-4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6a4 4 0 0 1-4 4Z"/></svg>`;
 const ICON_SEARCH = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
 const ICON_EXPORT = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;
@@ -15365,7 +15366,11 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     const latestGroupTs = latestMessageTimestamp(g.messages);
     const lastSenderName = lastMsg ? resolveGroupMessageSenderName(state, lastMsg) : "";
     const preview = lastMsg
-      ? lastMsg.status === "needs_auth"
+      ? lastMsg.recalledAtMs
+        ? lastMsg.role === "user"
+          ? t("你撤回了一条消息")
+          : t("{0} 撤回了一条消息", lastSenderName)
+        : lastMsg.status === "needs_auth"
         ? t("[待授权] {0}", lastSenderName)
         : lastMsg.role === "user"
           ? t("我: {0}", lastMsg.content)
@@ -18549,6 +18554,16 @@ function renderGroupMessagesHtml(
             const timeDividerHtml = showTimeDivider
               ? `<div class="chat-time-divider"><span>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</span></div>`
               : "";
+            if (msg.recalledAtMs) {
+              const recalledLabel =
+                msg.role === "user"
+                  ? tHtml("你撤回了一条消息")
+                  : tHtml("{0} 撤回了一条消息", escapeHtml(resolveGroupMessageSenderName(state, msg)));
+              return `
+                ${timeDividerHtml}
+                <div class="group-msg-recalled" data-msg-id="${escapeHtml(msg.id)}"><span>${recalledLabel}</span></div>
+              `;
+            }
             if (msg.role === "user") {
               const targetSummary =
                 !msg.content.includes("@") &&
@@ -18603,6 +18618,7 @@ function renderGroupMessagesHtml(
                         <button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>
                         <button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>
                         <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>
+                        <button class="group-pin-icon-btn" data-recall-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("撤回消息")}" aria-label="${tHtml("撤回消息")}" type="button">${ICON_RECALL}</button>
                       </div>
                     </div>
                   </div>
@@ -20089,6 +20105,17 @@ function bindGroupMessageRegionEvents(
       if (input) {
         input.focus();
       }
+    });
+  });
+
+  scopeRoot.querySelectorAll<HTMLButtonElement>("[data-recall-group-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      if (modal.kind !== "none" || !activeGroup) return;
+      const msgId = btn.dataset.recallGroupMsgId;
+      if (!msgId) return;
+      if (!window.confirm(t("撤回这条消息？撤回后群聊里只显示「你撤回了一条消息」。"))) return;
+      await callCommand("recall_group_message", { groupId: activeGroup.id, msgId });
     });
   });
 
@@ -22506,6 +22533,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (!state.activeGroupId) return;
     groupReplyToMsgId[state.activeGroupId] = null;
     rerenderPreservingScroll();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-recall-group-msg-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (modal.kind !== "none" || !state.activeGroupId) return;
+      const msgId = btn.dataset.recallGroupMsgId;
+      if (!msgId) return;
+      if (!window.confirm(t("撤回这条消息？撤回后群聊里只显示「你撤回了一条消息」。"))) return;
+      await callCommand("recall_group_message", { groupId: state.activeGroupId, msgId });
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-copy-group-msg-id]").forEach((btn) => {

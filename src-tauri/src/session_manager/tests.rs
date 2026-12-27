@@ -389,6 +389,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -409,6 +410,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -429,6 +431,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -449,6 +452,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
       ],
@@ -1746,6 +1750,7 @@
         remote_id: None,
         note_actions: all_actions,
         reply_to_id: None,
+        recalled_at_ms: None,
         task: None,
       }],
       shared_context: String::new(),
@@ -2106,6 +2111,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -2126,6 +2132,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -2146,6 +2153,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -2166,6 +2174,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
         GroupChatMessage {
@@ -2186,6 +2195,7 @@
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: None,
         },
       ],

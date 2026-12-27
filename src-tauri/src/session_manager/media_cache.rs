@@ -1770,6 +1770,7 @@ impl SessionManager {
                   remote_id: Some(rid),
                   note_actions: Vec::new(),
                   reply_to_id: None,
+                  recalled_at_ms: None,
                   task: None,
                 };
                 if !clean_text.trim().is_empty() {
@@ -2125,6 +2126,7 @@ impl SessionManager {
                   remote_id: Some(rid),
                   note_actions: Vec::new(),
                   reply_to_id: Some(initial_msg_id.clone()),
+                  recalled_at_ms: None,
                   task: None,
                 };
                 if !clean_text.trim().is_empty() {
@@ -2659,6 +2661,7 @@ impl SessionManager {
                           remote_id: Some(m.id.clone()),
                           note_actions: Vec::new(),
                           reply_to_id: None,
+                          recalled_at_ms: None,
                           task: None,
                         });
                         mutated = true;

@@ -1574,6 +1574,9 @@ pub struct GroupChatMessage {
   pub note_actions: Vec<AiNoteActionRecord>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reply_to_id: Option<String>,
+  /// 群聊撤回时间（毫秒）；Some 表示已撤回，content/media 已清空。
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub recalled_at_ms: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub task: Option<Box<GroupReplyTask>>,
 }
@@ -3184,6 +3187,10 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+          let recalled_at_ms = msg_obj
+            .get("recalledAtMs")
+            .or_else(|| msg_obj.get("recalled_at_ms"))
+            .and_then(|v| v.as_u64());
           let status = if status == GroupReplyStatus::WaitingApproval && pending_approval.is_none() {
             dirty = true;
             error.get_or_insert_with(|| "上次授权请求状态不完整".to_string());
@@ -3209,6 +3216,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             remote_id,
             note_actions,
             reply_to_id,
+            recalled_at_ms,
             task,
           });
         }

@@ -3494,6 +3494,7 @@ impl SessionManager {
             remote_id: None,
             note_actions: Vec::new(),
             reply_to_id: None,
+            recalled_at_ms: None,
             task: Some(Box::new(next_task)),
           });
           spawned.push((target_key, reply_msg_id, relay_prompt.clone(), Some(next_hop)));
@@ -3764,6 +3765,7 @@ impl SessionManager {
             remote_id: None,
             note_actions: Vec::new(),
             reply_to_id: None,
+            recalled_at_ms: None,
             task: Some(Box::new(reply_task)),
           });
           created.push((task.target_member, w_msg_id, inst));
@@ -3848,6 +3850,7 @@ impl SessionManager {
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: None,
+          recalled_at_ms: None,
           task: Some(Box::new(task)),
         });
         if locked.persist_metadata().is_err() {

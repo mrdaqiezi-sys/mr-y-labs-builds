@@ -411,7 +411,13 @@ impl SessionManager {
     let previous = local.len();
     for message in incoming {
       if let Some(&index) = positions.get(&message.id) {
-        Self::merge_message_media_sync_blobs(&mut local[index], &message);
+        if message.recalled_at_ms.is_some() && local[index].recalled_at_ms.is_none() {
+          // 撤回优先：用已撤回版本覆盖，避免原文残留
+          local[index] = message;
+        } else if local[index].recalled_at_ms.is_none() {
+          Self::merge_message_media_sync_blobs(&mut local[index], &message);
+        }
+        // 本地已撤回时忽略未撤回的旧副本，防止原文复活
       } else {
         positions.insert(message.id.clone(), local.len());
         local.push(message);
@@ -3758,11 +3764,18 @@ impl SessionManager {
                 .iter_mut()
                 .find(|m| m.id == message.id)
               {
-                let media_merged = Self::merge_message_media_sync_blobs(existing_msg, &message);
-                let should_update = (message.status == GroupReplyStatus::Done
-                  && existing_msg.status != GroupReplyStatus::Done)
-                  || message.content.len() > existing_msg.content.len()
-                  || (existing_msg.media.is_empty() && !message.media.is_empty());
+                let media_merged = if existing_msg.recalled_at_ms.is_some() {
+                  false
+                } else {
+                  Self::merge_message_media_sync_blobs(existing_msg, &message)
+                };
+                let should_update = (message.recalled_at_ms.is_some()
+                  && existing_msg.recalled_at_ms.is_none())
+                  || (existing_msg.recalled_at_ms.is_none()
+                    && ((message.status == GroupReplyStatus::Done
+                      && existing_msg.status != GroupReplyStatus::Done)
+                      || message.content.len() > existing_msg.content.len()
+                      || (existing_msg.media.is_empty() && !message.media.is_empty())));
                 if should_update {
                   *existing_msg = message;
                   changed = true;
@@ -4050,6 +4063,7 @@ impl SessionManager {
                 remote_id: None,
                 note_actions: Vec::new(),
                 reply_to_id: None,
+                recalled_at_ms: None,
                 task: None,
               };
               Self::spawn_self_hosted_event_push(
@@ -4148,6 +4162,7 @@ impl SessionManager {
               remote_id: None,
               note_actions: Vec::new(),
               reply_to_id: None,
+              recalled_at_ms: None,
               task: None,
             };
             let assistant_msg = GroupChatMessage {
@@ -4168,6 +4183,7 @@ impl SessionManager {
               remote_id: None,
               note_actions: Vec::new(),
               reply_to_id: None,
+              recalled_at_ms: None,
               task: None,
             };
             let msgs = &mut locked.store.cue_direct_chats[pos].messages;

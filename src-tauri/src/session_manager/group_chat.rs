@@ -816,6 +816,109 @@ impl SessionManager {
     Ok(Self::snapshot_from_locked(&locked))
   }
 
+  /// 群聊撤回：仅可撤回自己发送（role=user）的消息。
+  /// 撤回后清空 content/media 并打 recalled_at_ms 标记，界面显示「你撤回了一条消息」；
+  /// 同时 scrub 关联回复任务里保存的原 prompt，避免导出/同步仍带原文；
+  /// 共享上下文里此前沉淀的同一条原文行一并移除。
+  pub async fn recall_group_message(
+    &self,
+    app: &AppHandle,
+    group_id: String,
+    msg_id: String,
+  ) -> Result<ManagerSnapshot, String> {
+    let mut locked = self.inner.lock().await;
+    let idx = locked
+      .store
+      .group_chats
+      .iter()
+      .position(|g| g.id == group_id)
+      .ok_or_else(|| "未找到对应的群聊".to_string())?;
+    let msg_idx = locked.store.group_chats[idx]
+      .messages
+      .iter()
+      .position(|m| m.id == msg_id)
+      .ok_or_else(|| "未找到要撤回的消息".to_string())?;
+    {
+      let msg = &locked.store.group_chats[idx].messages[msg_idx];
+      if msg.role != "user" {
+        return Err("只能撤回自己发送的消息".to_string());
+      }
+      if msg.recalled_at_ms.is_some() {
+        return Err("这条消息已撤回".to_string());
+      }
+    }
+    let prev_group = locked.store.group_chats[idx].clone();
+    let original_content = locked.store.group_chats[idx].messages[msg_idx]
+      .content
+      .trim()
+      .to_string();
+    {
+      let msg = &mut locked.store.group_chats[idx].messages[msg_idx];
+      msg.content.clear();
+      msg.media.clear();
+      msg.error = None;
+      msg.recalled_at_ms = Some(now_ms());
+    }
+    // scrub 关联回复任务保存的原 prompt/指令（queued 的还没发给成员，一并取消）
+    for m in locked.store.group_chats[idx].messages.iter_mut() {
+      let tied = m
+        .task
+        .as_ref()
+        .is_some_and(|t| t.user_msg_id == msg_id);
+      if tied {
+        if let Some(task) = m.task.as_mut() {
+          task.prompt.clear();
+          task.instruction = None;
+          task.fallback_instruction = None;
+          task.submitted_prompt = None;
+          task.attachment = None;
+        }
+        if m.status == GroupReplyStatus::Queued {
+          m.status = GroupReplyStatus::Error;
+          m.error = Some("原消息已撤回".to_string());
+          m.stage_label = None;
+        }
+      }
+    }
+    // 共享上下文里此前沉淀的同一条原文行移除
+    if !original_content.is_empty() {
+      let pinned_line = format!("[用户]: {original_content}");
+      let ctx = &locked.store.group_chats[idx].shared_context;
+      if ctx.contains(&pinned_line) {
+        let cleaned = ctx
+          .split("\n\n")
+          .filter(|block| block.trim() != pinned_line)
+          .collect::<Vec<_>>()
+          .join("\n\n");
+        locked.store.group_chats[idx].shared_context = cleaned;
+        locked
+          .group_context_synced
+          .retain(|(gid, _), _| gid != &group_id);
+        locked
+          .group_member_context_ids
+          .retain(|(gid, _), _| gid != &group_id);
+      }
+    }
+    if let Err(err) = locked.persist_metadata() {
+      locked.store.group_chats[idx] = prev_group;
+      return Err(err);
+    }
+    self.mark_store_dirty();
+    let recalled_msg = locked.store.group_chats[idx].messages[msg_idx].clone();
+    Self::spawn_self_hosted_event_push(
+      app,
+      &locked.store.settings.webdav,
+      &self.self_hosted_rt,
+      "group_message_upsert",
+      format!("{}:{}", group_id, recalled_msg.id),
+      crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert {
+        group_id: group_id.clone(),
+        message: recalled_msg,
+      },
+    );
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
   pub async fn delete_group_chat(
     &self,
     app: &AppHandle,
@@ -1952,6 +2055,7 @@ impl SessionManager {
           remote_id: None,
           note_actions: Vec::new(),
           reply_to_id: valid_reply_to_id,
+          recalled_at_ms: None,
           task: None,
         };
         let sync_user_msg = Self::sanitize_sync_message_for_event(&user_msg);
@@ -2023,6 +2127,7 @@ impl SessionManager {
             remote_id: None,
             note_actions: Vec::new(),
             reply_to_id: None,
+            recalled_at_ms: None,
             task: Some(Box::new(task_obj)),
           });
           jobs.push((offset, member_key, reply_msg_id, stage_label, auto_ch));

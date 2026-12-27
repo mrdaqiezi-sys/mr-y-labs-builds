@@ -3408,6 +3408,20 @@ async fn update_group_knowledge(
 }
 
 #[tauri::command]
+async fn recall_group_message(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  msg_id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以撤回群聊消息".to_string());
+  }
+  mgr.recall_group_message(&app, group_id, msg_id).await
+}
+
+#[tauri::command]
 async fn append_group_shared_context(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4555,6 +4569,7 @@ pub fn run() {
       start_group_new_topic,
       update_group_knowledge,
       append_group_shared_context,
+      recall_group_message,
       upsert_external_agent,
       delete_external_agent,
       fetch_openai_models,
