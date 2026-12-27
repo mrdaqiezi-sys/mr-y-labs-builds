@@ -7,6 +7,16 @@ export IPHONEOS_DEPLOYMENT_TARGET="16.0"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# 前置检查：缺工具时明确报错（本地 Linux 无 Xcode 时在此停，不产出假 IPA）。
+# 产物为未签名 IPA，安装前需用户自行签名（AltStore/Sideloadly/自有证书）。
+for tool in xcodebuild xcodegen cargo npm python3 zip; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "缺少 iOS 构建工具: $tool（需 macOS + Xcode 环境，CI 见 release.yml ios job）" >&2; exit 1; }
+done
+rustup target list --installed 2>/dev/null | grep -qx aarch64-apple-ios || {
+  echo "缺少 Rust iOS 目标，正在安装 aarch64-apple-ios…" >&2
+  rustup target add aarch64-apple-ios
+}
+
 npm run build
 
 if [ ! -f "src-tauri/gen/apple/project.yml" ]; then
@@ -195,10 +205,11 @@ if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
 fi
 
 ICON_SRC_DIR="$ROOT_DIR/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset"
-cp -f "$ICON_SRC_DIR/AppIcon-60x60@2x.png" "$APP_PATH/AppIcon60x60@2x.png"
-cp -f "$ICON_SRC_DIR/AppIcon-60x60@3x.png" "$APP_PATH/AppIcon60x60@3x.png"
-cp -f "$ICON_SRC_DIR/AppIcon-76x76@2x.png" "$APP_PATH/AppIcon76x76@2x~ipad.png"
-cp -f "$ICON_SRC_DIR/AppIcon-83.5x83.5@2x.png" "$APP_PATH/AppIcon83.5x83.5@2x~ipad.png"
+for pair in "AppIcon-60x60@2x.png:AppIcon60x60@2x.png" "AppIcon-60x60@3x.png:AppIcon60x60@3x.png" \
+            "AppIcon-76x76@2x.png:AppIcon76x76@2x~ipad.png" "AppIcon-83.5x83.5@2x.png:AppIcon83.5x83.5@2x~ipad.png"; do
+  src_icon="${pair%%:*}"; dst_icon="${pair##*:}"
+  [ -f "$ICON_SRC_DIR/$src_icon" ] && cp -f "$ICON_SRC_DIR/$src_icon" "$APP_PATH/$dst_icon"
+done
 
 if [ ! -f "$APP_PATH/Assets.car" ] && [ ! -f "$APP_PATH/AppIcon60x60@2x.png" ]; then
   echo "构建产物缺少 AppIcon（未生成 Assets.car 且无兜底 PNG）" >&2
@@ -219,6 +230,17 @@ rm -rf "$PAYLOAD_DIR/$APP_BASENAME/_CodeSignature"
   zip -qry "account-manager-ios-unsigned.ipa" "Payload"
 )
 rm -rf "$PAYLOAD_DIR"
+
+# 校验 IPA 结构：必须含 Payload/*.app/Info.plist 与可执行文件，坏包不交付。
+python3 - "$IPA_PATH" <<'PYEOF'
+import sys, zipfile
+names = zipfile.ZipFile(sys.argv[1]).namelist()
+apps = {n.split("/")[1] for n in names if n.startswith("Payload/") and n.count("/") >= 2}
+ok = any(f"Payload/{a}/Info.plist" in names for a in apps) and len(names) > 5
+if not ok:
+    sys.exit(f"IPA 结构校验失败: {names[:10]}")
+print(f"IPA 结构校验通过: {sorted(apps)}，共 {len(names)} 个文件（未签名，需自签安装）")
+PYEOF
 
 echo "Generated unsigned IPA: $IPA_PATH"
 ls -lh "$IPA_PATH"

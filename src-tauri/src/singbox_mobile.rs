@@ -296,8 +296,10 @@ fn start_clash_mobile(
   let yaml = crate::clash_core::clash_config_yaml(&cfg)?;
   #[cfg(target_os = "android")]
   let mut child = crate::clash_core::spawn_android_clash_core(bin, &yaml)?;
+  // 显式标注 Child 类型：非安卓（含 iOS）分支直接 return 时 child 推断为 !，
+  // 后续 try_wait/kill/wait 会报 E0599（iOS CI 构建失败根因）。
   #[cfg(not(target_os = "android"))]
-  let mut child = {
+  let mut child: std::process::Child = {
     let _ = yaml;
     return Err("当前平台不支持 Clash 内核".to_string());
   };

@@ -26,10 +26,11 @@ interface PersonState {
 
 interface Person { id: string; name: string; role: string; color: string }
 
+// id 保持 baxter/lotus/koda 兼容服务器与本地存量数据，显示名用新名字。
 const PEOPLE: Person[] = [
-  { id: "baxter", name: "Baxter", role: "总经理 · 主对话", color: "#3B82F6" },
-  { id: "lotus", name: "Lotus", role: "Zero On 的 Muse", color: "#A855F7" },
-  { id: "koda", name: "Koda", role: "Kimura Hinata 的 Muse · Mr.Y Labs 项目负责人", color: "#14B8A6" },
+  { id: "baxter", name: "苏小禾", role: "总经理 · 主对话", color: "#3B82F6" },
+  { id: "lotus", name: "苏小满", role: "Zero On 的 Muse", color: "#A855F7" },
+  { id: "koda", name: "沈砚", role: "Kimura Hinata 的 Muse · Mr.Y Labs 项目负责人", color: "#14B8A6" },
 ];
 
 const DEFAULT_PREFS =
@@ -69,6 +70,135 @@ let store: Store = loadStore();
 let generatedDoc = "";
 let notice = "";
 let serverSyncing = false;
+// 实时同步状态：自动轮询拉取（15s，仅面板打开且页面可见）+ 本地变更自动上传。
+type SyncState = "idle" | "syncing" | "ok" | "error" | "nourl";
+let syncState: SyncState = "idle";
+let syncMessage = "";
+let lastSyncAt = 0; // 最近一次成功拉取/上传时间
+let serverToken = ""; // 仅内存，不落盘
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let uploadTimer: ReturnType<typeof setTimeout> | null = null;
+let dirtyVersion = 0; // 本地未上传变更计数，上传成功且无新变更才清
+let uploadedVersion = 0;
+const dirtyPeople = new Set<string>();
+let lastPullAt = 0;
+let pendingRemoteRender = false;
+
+function serverUrl(): string {
+  return (localStorage.getItem("mrylabs.aiMonitorServerUrl") || localStorage.getItem("mrylabs.dispatchServerUrl") || "").replace(/\/$/, "");
+}
+function syncStatusText(): string {
+  const when = lastSyncAt ? new Date(lastSyncAt).toLocaleTimeString() : "";
+  switch (syncState) {
+    case "syncing": return "实时同步中…";
+    case "ok": return `已实时同步${when ? ` · ${when}` : ""}${syncMessage ? ` · ${syncMessage}` : ""}`;
+    case "error": return `同步失败${when ? `（上次成功 ${when}）` : ""}：${syncMessage}，15 秒后自动重试`;
+    case "nourl": return "未填服务器地址：填入后自动每 15 秒拉取三人数据，本地填入/变更自动上传";
+    default: return "自动同步已开启：每 15 秒拉取，本地变更自动上传";
+  }
+}
+// 只更新状态行 DOM，不整页重渲染，避免打断正在输入的表单。
+function paintSyncStatus(): void {
+  const el = document.getElementById("aim-sync-status");
+  if (el) { el.textContent = syncStatusText(); el.className = `aim-sync-status is-${syncState}`; }
+  const btn = document.getElementById("aim-server-sync") as HTMLButtonElement | null;
+  if (btn) { btn.disabled = serverSyncing; btn.textContent = serverSyncing ? "同步中…" : "立即同步"; }
+}
+function setSync(state: SyncState, message = ""): void {
+  syncState = state; syncMessage = message; paintSyncStatus();
+}
+async function fetchPeople(url: string, init?: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    return await fetch(`${url}/api/ai-monitor/people`, {
+      ...init,
+      signal: ctrl.signal,
+      headers: { ...(init?.headers || {}), ...(serverToken ? { Authorization: `Bearer ${serverToken}` } : {}) },
+    });
+  } finally { clearTimeout(timer); }
+}
+// 拉取服务器三人数据合并到本地；本地有未上传变更的人不被覆盖。
+async function pullFromServer(rerender: () => void): Promise<boolean> {
+  const url = serverUrl();
+  if (!url) { setSync("nourl"); return false; }
+  lastPullAt = Date.now();
+  try {
+    const r = await fetchPeople(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j: any = await r.json();
+    const people = j.people || j.data?.people || j;
+    let changed = false; let n = 0;
+    for (const person of PEOPLE) {
+      const v = people?.[person.id];
+      if (!v || typeof v !== "object") continue;
+      n++;
+      if (dirtyPeople.has(person.id)) continue; // 本地更新待上传，以本地为准
+      const merged = { ...emptyState(), ...v, handoff: { ...emptyState().handoff, ...(v.handoff || {}) } };
+      if (JSON.stringify(merged) !== JSON.stringify(store.people[person.id])) {
+        store.people[person.id] = merged; changed = true;
+      }
+    }
+    lastSyncAt = Date.now();
+    setSync("ok", n ? `服务器 ${n}/3 人` : "服务器暂无三人数据");
+    if (changed) {
+      save();
+      const active = document.activeElement as HTMLElement | null;
+      const editing = !!active?.closest?.(".aim-wrap") && /INPUT|TEXTAREA|SELECT/.test(active.tagName);
+      if (editing) pendingRemoteRender = true; else rerender();
+    }
+    return true;
+  } catch (e) {
+    setSync("error", e instanceof Error ? (e.name === "AbortError" ? "请求超时" : e.message) : String(e));
+    return false;
+  }
+}
+// 上传本地三人数据到服务器（POST 整体 people，服务器端落盘）。
+async function pushToServer(): Promise<boolean> {
+  const url = serverUrl();
+  if (!url) { setSync("nourl"); return false; }
+  const versionAtStart = dirtyVersion;
+  try {
+    const r = await fetchPeople(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ people: store.people, updatedAt: new Date().toISOString(), source: "Mr.Y Labs 状态监测" }),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    uploadedVersion = Math.max(uploadedVersion, versionAtStart);
+    if (dirtyVersion === versionAtStart) dirtyPeople.clear();
+    lastSyncAt = Date.now();
+    setSync("ok", "本地变更已上传");
+    return true;
+  } catch (e) {
+    setSync("error", `上传失败：${e instanceof Error ? (e.name === "AbortError" ? "请求超时" : e.message) : String(e)}`);
+    return false;
+  }
+}
+function scheduleUpload(): void {
+  if (!serverUrl()) return;
+  if (uploadTimer) clearTimeout(uploadTimer);
+  uploadTimer = setTimeout(() => { uploadTimer = null; void pushToServer(); }, 800);
+}
+function markDirty(personId: string): void {
+  dirtyPeople.add(personId);
+  dirtyVersion++;
+  scheduleUpload();
+}
+// 轮询：面板在 DOM 中且页面可见才拉取；面板关闭后自动停表。
+function ensurePolling(rerender: () => void): void {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    if (!document.getElementById("aim-server-url")) {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      return;
+    }
+    if (document.visibilityState !== "visible") return;
+    if (dirtyVersion > uploadedVersion) void pushToServer(); // 上次上传失败则重试
+    void pullFromServer(rerender);
+  }, 15000);
+}
 
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch { /* ignore */ } }
 
@@ -252,12 +382,13 @@ export function renderAiMonitorPanel(): string {
     <div class="aim-head">
       <div>
         <div class="modal-title">AI 状态监测仪 · 三人状态监测</div>
-        <div class="modal-desc">Baxter、Lotus、Koda 分开显示、各自算分。未知不编造：无真实数据标未知·等待上报，不显示假分数。本页无法直接读取三人对话，靠口令上报后填入算分；填入数据保存在本机。</div>
+        <div class="modal-desc">苏小禾、苏小满、沈砚分开显示、各自算分。未知不编造：无真实数据标未知·等待上报，不显示假分数。填服务器地址后自动每 15 秒拉取三人数据，本地填入/变更自动上传到服务器。</div>
       </div>
       <button id="modal-cancel-btn" class="btn primary" type="button">关闭</button>
     </div>
     ${notice ? `<div class="aim-notice">${escapeHtml(notice)}</div>` : ""}
-    <div class="aim-row"><input id="aim-server-url" class="modal-input" placeholder="监测仪服务器地址 https://…" value="${escapeHtml(localStorage.getItem("mrylabs.aiMonitorServerUrl") || localStorage.getItem("mrylabs.dispatchServerUrl") || "")}" /><input id="aim-server-token" class="modal-input" type="password" placeholder="令牌（可选，不保存）" /><button id="aim-server-sync" class="btn primary" type="button" ${serverSyncing ? "disabled" : ""}>${serverSyncing ? "同步中…" : "连服务器同步三人数据"}</button></div>
+    <div class="aim-row aim-server-row"><input id="aim-server-url" class="modal-input" placeholder="监测仪服务器地址 https://…" value="${escapeHtml(serverUrl())}" /><input id="aim-server-token" class="modal-input" type="password" placeholder="令牌（可选，不保存）" value="${escapeHtml(serverToken)}" /><button id="aim-server-sync" class="btn primary" type="button" ${serverSyncing ? "disabled" : ""}>${serverSyncing ? "同步中…" : "立即同步"}</button></div>
+    <div id="aim-sync-status" class="aim-sync-status is-${syncState}" role="status">${escapeHtml(syncStatusText())}</div>
     <div class="aim-cards">${PEOPLE.map(renderCard).join("")}</div>
 
     <div class="aim-detail">
@@ -341,12 +472,19 @@ function parseNum(el: HTMLInputElement | null): number | null {
 
 export function bindAiMonitorPanel(rerender: () => void): void {
   const update = () => { save(); rerender(); };
+  const updatePerson = () => { markDirty(store.selected); save(); rerender(); };
+  ensurePolling(rerender);
+  if (!serverUrl()) setSync("nourl");
+  else if (Date.now() - lastPullAt > 5000) void pullFromServer(rerender); // 打开面板立即拉一次
+  document.querySelector(".aim-wrap")?.addEventListener("focusout", () => {
+    if (pendingRemoteRender) { pendingRemoteRender = false; setTimeout(rerender, 0); }
+  });
   document.querySelectorAll<HTMLElement>("[data-aim-select]").forEach((el) =>
     el.addEventListener("click", () => { store.selected = el.dataset.aimSelect || "baxter"; generatedDoc = ""; notice = ""; update(); }));
   document.querySelectorAll<HTMLElement>("[data-aim-strict]").forEach((el) =>
     el.addEventListener("click", () => { store.strictness = (el.dataset.aimStrict as Strictness) || "standard"; update(); }));
   document.querySelectorAll<HTMLElement>("[data-aim-complexity]").forEach((el) =>
-    el.addEventListener("click", () => { current().complexity = (el.dataset.aimComplexity as Complexity) || "unknown"; update(); }));
+    el.addEventListener("click", () => { current().complexity = (el.dataset.aimComplexity as Complexity) || "unknown"; updatePerson(); }));
   document.querySelectorAll<HTMLElement>("[data-aim-copy]").forEach((el) =>
     el.addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(el.dataset.aimCopy || ""); notice = `口令「${el.dataset.aimCopy}」已复制，去群里发送即可。`; }
@@ -356,7 +494,7 @@ export function bindAiMonitorPanel(rerender: () => void): void {
   document.querySelectorAll<HTMLElement>("[data-aim-anomaly-none]").forEach((el) =>
     el.addEventListener("click", () => {
       const key = el.dataset.aimAnomalyNone as "forget" | "repeat" | "contradiction" | "drift";
-      current()[key] = 0; update();
+      current()[key] = 0; updatePerson();
     }));
   document.querySelectorAll<HTMLElement>("[data-aim-anomaly-step]").forEach((el) =>
     el.addEventListener("click", () => {
@@ -364,12 +502,12 @@ export function bindAiMonitorPanel(rerender: () => void): void {
       const k = key as "forget" | "repeat" | "contradiction" | "drift";
       const s = current();
       s[k] = Math.max(0, (s[k] ?? 0) + Number(delta || 0));
-      update();
+      updatePerson();
     }));
 
   const bindNum = (id: string, apply: (s: PersonState, v: number | null) => void) => {
     const el = document.getElementById(id) as HTMLInputElement | null;
-    el?.addEventListener("change", () => { apply(current(), parseNum(el)); update(); });
+    el?.addEventListener("change", () => { apply(current(), parseNum(el)); updatePerson(); });
   };
   bindNum("aim-occupancy", (s, v) => { s.occupancyPct = v == null ? null : Math.min(100, v); });
   bindNum("aim-used", (s, v) => {
@@ -384,36 +522,44 @@ export function bindAiMonitorPanel(rerender: () => void): void {
   bindNum("aim-rounds", (s, v) => { s.rounds = v; });
 
   const range = document.getElementById("aim-occupancy-range") as HTMLInputElement | null;
-  range?.addEventListener("change", () => { current().occupancyPct = Number(range.value); update(); });
+  range?.addEventListener("change", () => { current().occupancyPct = Number(range.value); updatePerson(); });
   const source = document.getElementById("aim-source") as HTMLInputElement | null;
-  source?.addEventListener("change", () => { current().source = source.value.trim(); update(); });
+  source?.addEventListener("change", () => { current().source = source.value.trim(); updatePerson(); });
 
+  const urlInput = document.getElementById("aim-server-url") as HTMLInputElement | null;
+  const tokenInput = document.getElementById("aim-server-token") as HTMLInputElement | null;
+  urlInput?.addEventListener("change", () => {
+    const url = urlInput.value.trim().replace(/\/$/, "");
+    if (url) localStorage.setItem("mrylabs.aiMonitorServerUrl", url);
+    else localStorage.removeItem("mrylabs.aiMonitorServerUrl");
+    if (url) { void pullFromServer(rerender); if (dirtyVersion > uploadedVersion) void pushToServer(); }
+    else setSync("nourl");
+  });
+  tokenInput?.addEventListener("change", () => { serverToken = tokenInput.value; });
   document.getElementById("aim-server-sync")?.addEventListener("click", async () => {
-    const url = (document.getElementById("aim-server-url") as HTMLInputElement | null)?.value.trim().replace(/\/$/, "") || "";
-    const token = (document.getElementById("aim-server-token") as HTMLInputElement | null)?.value || "";
-    if (!url) { notice = "请先填监测仪服务器地址。"; rerender(); return; }
-    localStorage.setItem("mrylabs.aiMonitorServerUrl", url); serverSyncing = true; rerender();
-    try {
-      const r = await fetch(`${url}/api/ai-monitor/people`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const j: any = await r.json(); const people = j.people || j.data?.people || j;
-      let n = 0;
-      for (const p of PEOPLE) { const v = people?.[p.id]; if (v && typeof v === "object") { store.people[p.id] = { ...emptyState(), ...v, handoff: { ...emptyState().handoff, ...(v.handoff || {}) } }; n++; } }
-      if (!n) throw new Error("服务器无三人数据");
-      notice = `已连服务器同步 ${n}/3 人数据（${new Date().toLocaleString()}）。`;
-    } catch (e) { notice = `服务器同步失败：${e instanceof Error ? e.message : String(e)}`; }
-    serverSyncing = false; update();
+    const url = urlInput?.value.trim().replace(/\/$/, "") || "";
+    serverToken = tokenInput?.value || "";
+    if (!url) { notice = "请先填监测仪服务器地址。"; setSync("nourl"); rerender(); return; }
+    localStorage.setItem("mrylabs.aiMonitorServerUrl", url);
+    serverSyncing = true; setSync("syncing");
+    const pulled = await pullFromServer(rerender);
+    const pushed = dirtyVersion > uploadedVersion ? await pushToServer() : true;
+    serverSyncing = false; paintSyncStatus();
+    notice = pulled || pushed
+      ? `已与服务器同步（${new Date().toLocaleString()}），之后每 15 秒自动拉取、本地变更自动上传。`
+      : "服务器同步失败，详见上方同步状态，15 秒后自动重试。";
+    rerender();
   });
   document.getElementById("aim-restore-snapshot")?.addEventListener("click", () => {
-    store.people.baxter = baxterSnapshot(); notice = "已恢复 Baxter 18:48 快照。"; update();
+    store.people.baxter = baxterSnapshot(); notice = "已恢复苏小禾 18:48 快照。"; markDirty("baxter"); update();
   });
   document.getElementById("aim-clear-person")?.addEventListener("click", () => {
-    store.people[store.selected] = emptyState(); generatedDoc = ""; notice = "已清空，恢复等待上报。"; update();
+    store.people[store.selected] = emptyState(); generatedDoc = ""; notice = "已清空，恢复等待上报。"; updatePerson();
   });
 
   (["goal", "progress", "prefs", "materials", "errors", "next"] as Array<keyof PersonState["handoff"]>).forEach((key) => {
     const el = document.getElementById(`aim-handoff-${key}`) as HTMLTextAreaElement | null;
-    el?.addEventListener("change", () => { current().handoff[key] = el.value; save(); });
+    el?.addEventListener("change", () => { current().handoff[key] = el.value; markDirty(store.selected); save(); });
   });
 
   document.getElementById("aim-gen-doc")?.addEventListener("click", () => {

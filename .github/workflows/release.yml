@@ -553,12 +553,15 @@ jobs:
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
           pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           prev_tag=$(git tag --sort=-creatordate | grep -vxF "$tag" | head -n 1 || true)
+          # 更新说明一律中文生成（scripts/release-notes-zh.py 映射/兜底），
+          # 英文 commit 原文不直出；同一份 notes 进 latest.json 与 Release 页。
           if [ -n "$prev_tag" ]; then
-            notes=$(git log "${prev_tag}..HEAD" --pretty=format:"- %s" 2>/dev/null || true)
+            subjects=$(git log "${prev_tag}..HEAD" --pretty=format:"%s" 2>/dev/null || true)
           fi
-          if [ -z "${notes:-}" ]; then
-            notes=$(git log -n 10 --pretty=format:"- %s" 2>/dev/null || echo "Release ${tag}")
+          if [ -z "${subjects:-}" ]; then
+            subjects=$(git log -n 10 --pretty=format:"%s" 2>/dev/null || true)
           fi
+          notes=$(printf '%s\n' "$subjects" | python3 scripts/release-notes-zh.py "$tag")
 
           jq -n \
             --arg version "$version" \

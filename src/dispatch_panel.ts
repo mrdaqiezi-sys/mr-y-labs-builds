@@ -53,7 +53,23 @@ let notice = ""; // slip / brief / errors shown in the notice box
 let importText = "";
 let exportText = "";
 let smartText = "";
-let floorView: "all"|"1"|"2"|"boss" = "all";
+type FloorView = "all"|"1"|"2"|"boss";
+let floorView: FloorView = "all";
+// 3D 大楼视角（拖拽旋转/平移）：模块级保存，rerender 后不丢；
+// 拖动中只改 DOM transform（rAF 节流），不整页重渲染，保性能。
+interface BuildingView { rotX: number; rotY: number; panX: number; panY: number; scale: number }
+const FLOOR_PRESET: Record<FloorView, BuildingView> = {
+  all: { rotX: 14, rotY: -20, panX: 0, panY: 0, scale: 1 },
+  "1": { rotX: 10, rotY: -14, panX: 0, panY: -46, scale: 1.12 },
+  "2": { rotX: 10, rotY: -14, panX: 0, panY: 10, scale: 1.12 },
+  boss: { rotX: 10, rotY: -14, panX: 0, panY: 64, scale: 1.12 },
+};
+let buildingView: BuildingView = { ...FLOOR_PRESET.all };
+let buildingCustom = false; // 用户拖过后为 true，双击/点楼层导航复位
+function buildingTransform(): string {
+  const v = buildingView;
+  return `translate3d(${v.panX}px,${v.panY}px,0) rotateX(${v.rotX}deg) rotateY(${v.rotY}deg) scale(${v.scale})`;
+}
 
 interface SyncInfo { atMs: number; workers: number; tasks: number; events: number }
 function loadSyncInfo(): SyncInfo | null {
@@ -276,18 +292,18 @@ export function renderDispatchBackendPanel(): string {
   </div>
   <div class="dp-3d is-${floorView}">
     <div class="dp-3d-head"><strong>${tHtml("3D 调度中心")}</strong><span>${tHtml("指挥概览 · AI 席位 · 任务进程单 · 审批日报")}</span>
-      <span class="dp-3d-nav">
+      <span class="dp-3d-hint">${tHtml("拖动旋转 · Shift/右键拖动平移 · 双击复位 · 点楼层/人物筛选")}</span><span class="dp-3d-nav">
         ${([["all","全景"],["1","一楼 · 执行"],["2","二楼 · 运营"],["boss","姚总"]] as const).map(([v,l])=>`<button class="mini-btn ${floorView===v?"primary-text":""}" data-dp-floor="${v}" type="button">${tHtml(l)}</button>`).join("")}
       </span></div>
-    <div class="dp-scene"><div class="dp-building">
-      <div class="dp-floor dp-floor-boss ${floorView==="all"||floorView==="boss"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("姚总 · 总裁办公室")}</span>
-        <span class="dp-person" style="--seat:#FACC15"><i>姚</i><em>${tHtml("姚总 拍板")}</em></span>
+    <div class="dp-scene" id="dp-scene" title="${tHtml("拖动旋转大楼，Shift 或右键拖动平移，双击复位")}"><div class="dp-building" id="dp-building" style="transform:${buildingTransform()}">
+      <div class="dp-floor dp-floor-boss ${floorView==="all"||floorView==="boss"?"":"is-dim"}" data-dp-floorview="boss" role="button" tabindex="0" title="${tHtml("点击查看姚总楼层")}"><span class="dp-floor-tag">${tHtml("姚总 · 总裁办公室")}</span>
+        <button class="dp-person" data-dp-boss="1" type="button" style="--seat:#FACC15" title="${tHtml("点击查看审批与日报（清除席位筛选）")}"><i>姚</i><em>${tHtml("姚总 拍板")}</em></button>
         <span class="dp-room">${tHtml("审批")} ${b.approvals.filter(a=>a.status.startsWith("pending")).length} · ${tHtml("日报")} ${b.dailyReports.length}</span></div>
-      <div class="dp-floor ${floorView==="all"||floorView==="2"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("二楼 · 运营")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
+      <div class="dp-floor ${floorView==="all"||floorView==="2"?"":"is-dim"}" data-dp-floorview="2" role="button" tabindex="0" title="${tHtml("点击查看二楼 · 运营")}"><span class="dp-floor-tag">${tHtml("二楼 · 运营")}</span>
+        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("统筹 / 策划 / 编剧 / 视频")}</span></div>
-      <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
+      <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}" data-dp-floorview="1" role="button" tabindex="0" title="${tHtml("点击查看一楼 · 执行")}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
+        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("开发 / 复核 / 代码 / 视觉")} · ${tHtml("进行中")} ${count("running")} · ${tHtml("阻塞")} ${count("blocked")}</span></div>
       <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div></div>
     </div>
@@ -470,9 +486,85 @@ function exportBoardJson(b: Board): string {
   }, null, 2);
 }
 
+// 拖拽旋转/平移大楼：pointer events + capture；位移超阈值才算拖动，
+// 拖动结束后的 click 在捕获阶段吞掉，避免误触人物/楼层筛选。
+// 拖动中仅 rAF 更新 transform，不 rerender；松手不重渲染（视角存模块变量）。
+function bindBuildingDrag(rerender: () => void): void {
+  const scene = document.querySelector<HTMLElement>("#dp-scene");
+  const building = document.querySelector<HTMLElement>("#dp-building");
+  if (!scene || !building) return;
+  let drag: { id: number; x: number; y: number; pan: boolean; moved: boolean } | null = null;
+  let suppressClick = false;
+  let raf = 0;
+  const paint = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => { raf = 0; building.style.transform = buildingTransform(); });
+  };
+  scene.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  scene.addEventListener("pointerdown", (ev) => {
+    if (ev.pointerType === "mouse" && ev.button !== 0 && ev.button !== 2) return;
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, pan: ev.shiftKey || ev.button === 2, moved: false };
+    scene.setPointerCapture(ev.pointerId);
+  });
+  scene.addEventListener("pointermove", (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.x; const dy = ev.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    drag.moved = true;
+    buildingCustom = true;
+    scene.classList.add("is-dragging");
+    if (drag.pan) {
+      buildingView.panX = Math.max(-320, Math.min(320, buildingView.panX + dx));
+      buildingView.panY = Math.max(-220, Math.min(220, buildingView.panY + dy));
+    } else {
+      buildingView.rotY = Math.max(-70, Math.min(70, buildingView.rotY + dx * 0.35));
+      buildingView.rotX = Math.max(-6, Math.min(42, buildingView.rotX - dy * 0.25));
+    }
+    drag.x = ev.clientX; drag.y = ev.clientY;
+    paint();
+  });
+  const end = (ev: PointerEvent) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    if (drag.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); }
+    drag = null;
+    scene.classList.remove("is-dragging");
+  };
+  scene.addEventListener("pointerup", end);
+  scene.addEventListener("pointercancel", end);
+  scene.addEventListener("click", (ev) => {
+    if (suppressClick) { ev.preventDefault(); ev.stopPropagation(); suppressClick = false; }
+  }, true);
+  scene.addEventListener("dblclick", (ev) => {
+    ev.preventDefault();
+    buildingView = { ...FLOOR_PRESET[floorView] };
+    buildingCustom = false;
+    building.style.transition = "transform .35s ease";
+    paint();
+    setTimeout(() => { building.style.transition = ""; }, 380);
+  });
+  void buildingCustom; void rerender;
+}
+
 export function bindDispatchBackendPanel(rerender: () => void): void {
   const actor = "manager";
-  document.querySelectorAll("[data-dp-floor]").forEach((el)=>el.addEventListener("click",()=>{ floorView=(el as HTMLElement).dataset.dpFloor as typeof floorView; rerender(); }));
+  const setFloorView = (v: FloorView) => {
+    floorView = v;
+    buildingView = { ...FLOOR_PRESET[v] };
+    buildingCustom = false;
+    rerender();
+  };
+  document.querySelectorAll("[data-dp-floor]").forEach((el)=>el.addEventListener("click",()=>setFloorView((el as HTMLElement).dataset.dpFloor as FloorView)));
+  document.querySelectorAll<HTMLElement>("[data-dp-floorview]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      if ((ev.target as HTMLElement).closest(".dp-person")) return; // 人物点击走席位筛选
+      setFloorView(el.dataset.dpFloorview as FloorView);
+    });
+    el.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && ev.target === el) { ev.preventDefault(); setFloorView(el.dataset.dpFloorview as FloorView); }
+    });
+  });
+  document.querySelector("[data-dp-boss]")?.addEventListener("click", () => { seatFilter = ""; setFloorView("boss"); });
+  bindBuildingDrag(rerender);
   const val = (sel: string) =>
     document.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(sel)?.value.trim() ?? "";
   const run = async (fn: () => Promise<unknown>) => {
