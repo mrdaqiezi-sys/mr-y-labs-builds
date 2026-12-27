@@ -18244,3 +18244,11 @@ html,body,#app{background:var(--app-bg-solid)}
   .dp-building{transform:rotateX(12deg) rotateY(-15deg);transition:transform .35s ease;will-change:transform}
   .dp-3d-hint{display:none}
 }
+
+/* #84 Mac 红绿灯避让：调度台/Today/状态监测近全屏弹窗顶部与
+   macOS 窗口按钮（x=28/48/68，中心 y=39）重叠，标题被遮挡。
+   仅 macOS 桌面给头部留左侧安全区，标题排在红绿灯右侧；
+   Windows/安卓/iOS 不受影响。 */
+:root[data-platform="macos"] .wx-desktop > .inline-modal.dp-overlay .modal-card.dispatch-full .dp-head,
+:root[data-platform="macos"] .wx-desktop > .inline-modal.dp-overlay .modal-card.dispatch-full .aim-head{
+  padding-left:68px;box-sizing:border-box}
