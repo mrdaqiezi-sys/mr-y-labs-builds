@@ -128,12 +128,20 @@ pub fn build_clash_config(
     "external-controller": format!("127.0.0.1:{}", opts.controller_port),
     "secret": opts.secret,
     "profile": { "store-selected": false, "store-fake-ip": false },
+    // Never download geo databases at startup: rules are MATCH-only and
+    // listeners pin nodes, so geo data is unused. Without this, the DNS
+    // fallback filter makes mihomo fetch geoip.metadb from GitHub during
+    // config load; where that download fails (common on CN networks)
+    // `mihomo -t` fails, we silently fell back to sing-box translation,
+    // and Clash nodes appeared unusable (2026-12-27 user report).
+    "geo-auto-update": false,
     "dns": {
       "enable": true,
       "ipv6": opts.enable_ipv6,
       "enhanced-mode": "redir-host",
       "nameserver": ["223.5.5.5", "119.29.29.29"],
       "fallback": ["https://dns.alidns.com/dns-query"],
+      "fallback-filter": { "geoip": false },
     },
     "proxies": proxies,
     "listeners": listeners,
@@ -272,6 +280,9 @@ mod tests {
     );
     assert_eq!(cfg["external-controller"], json!("127.0.0.1:19090"));
     assert_eq!(cfg["allow-lan"], json!(false));
+    // No geo database downloads at startup (see build_clash_config).
+    assert_eq!(cfg["geo-auto-update"], json!(false));
+    assert_eq!(cfg["dns"]["fallback-filter"]["geoip"], json!(false));
     assert_eq!(cfg["proxies"].as_array().unwrap().len(), 1);
     let listeners = cfg["listeners"].as_array().unwrap();
     assert_eq!(listeners.len(), 1);
