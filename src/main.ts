@@ -4433,6 +4433,7 @@ const updateState: {
   outcomeMessage: string | null;
   lastCheckedAt: number;
   lastFailedAt: number;
+  autoPopupVersion: string;
 } = {
   checking: false,
   installing: false,
@@ -4443,7 +4444,28 @@ const updateState: {
   outcomeMessage: null,
   lastCheckedAt: 0,
   lastFailedAt: 0,
+  autoPopupVersion: "",
 };
+
+// 更新弹窗：发现新版自动弹出（中文更新说明）；稍后=本次启动不再弹，
+// 不再提醒=该版本不再自动弹（仍可手动检查更新）。手动检查不受影响。
+const UPDATE_POPUP_DISMISS_KEY = "mry-update-popup-dismissed-version";
+function updateNotesZh(raw: string): string {
+  const text = (raw || "").trim();
+  if (text && /[\u4e00-\u9fff]/.test(text)) return text;
+  return "本次更新包含功能改进与问题修复，建议升级到最新版。";
+}
+async function maybeAutoPopupUpdate(): Promise<void> {
+  const res = updateState.result;
+  if (!res?.hasUpdate || updateState.installing) return;
+  if (updateState.autoPopupVersion === res.latestVersion) return;
+  try {
+    if (localStorage.getItem(UPDATE_POPUP_DISMISS_KEY) === res.latestVersion) return;
+  } catch { /* ignore */ }
+  if (modal.kind !== "none") return; // 有其它弹窗时不抢，下次检查再弹
+  updateState.autoPopupVersion = res.latestVersion;
+  await setModal({ kind: "update" });
+}
 
 const scrollOffsets: Record<string, number> = {};
 
@@ -9554,6 +9576,7 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
     if (!silent || updateState.result?.hasUpdate || modal.kind === "update") {
       rerenderPreservingScroll();
     }
+    if (silent) void maybeAutoPopupUpdate();
   }
 }
 
@@ -10002,7 +10025,8 @@ function renderUpdateModal(): string {
   } else if (res) {
     const noteText = res.releaseNotes.trim();
     if (hasUpdate) {
-      bodyHtml += `<div class="update-notes">${escapeHtml(noteText || t("包含稳定性改进与问题修复。"))}</div>`;
+      bodyHtml += `<div class="modal-desc" style="font-weight:600">${tHtml("更新说明")}</div>`;
+      bodyHtml += `<div class="update-notes">${escapeHtml(updateNotesZh(noteText))}</div>`;
       bodyHtml += `<div class="modal-desc">${tHtml("支持跨版本升级，可直接升到最新版，无需逐版升级。")}</div>`;
       if (!res.downloadUrl) {
         bodyHtml += `<div class="modal-desc">${tHtml("当前发布尚未包含本平台自动安装包，请稍后再试或联系管理员获取安装包。")}</div>`;
@@ -10069,7 +10093,8 @@ function renderUpdateModal(): string {
         ${versionRow}
         ${bodyHtml}
         <div class="modal-footer">
-          <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${tHtml("关闭")}</button>
+          ${hasUpdate ? `<button id="update-dismiss-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${tHtml("不再提醒此版本")}</button>` : ""}
+          <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${hasUpdate ? tHtml("稍后再说") : tHtml("关闭")}</button>
           ${primaryBtn}
         </div>
       </div>
@@ -27658,6 +27683,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#update-install-btn")?.addEventListener("click", async () => {
     await runDownloadAndInstall();
+  });
+
+  document.querySelector("#update-dismiss-btn")?.addEventListener("click", async () => {
+    const ver = updateState.result?.latestVersion;
+    if (ver) {
+      try { localStorage.setItem(UPDATE_POPUP_DISMISS_KEY, ver); } catch { /* ignore */ }
+    }
+    await setModal({ kind: "none" });
   });
 
   document.querySelectorAll<HTMLElement>("[data-resolve-uuid]").forEach((btn) => {
