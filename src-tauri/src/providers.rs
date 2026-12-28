@@ -67,6 +67,10 @@ impl ProviderId {
     self.0 == "gemini"
   }
 
+  pub fn is_grok(&self) -> bool {
+    self.0 == "grok"
+  }
+
   pub fn is_api(&self) -> bool {
     self.0 == "api"
   }
@@ -231,13 +235,20 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "cmpassport.com",
       ],
     ),
+    // X login white screen fix (2026-12-29): entering /i/chat while
+    // logged out renders a blank page in embedded WebViews (the Grok
+    // chat shell never mounts the login flow). Enter through the login
+    // flow instead and redirect back to /i/chat after sign-in; already
+    // signed-in accounts are forwarded by X itself. twimg.com serves
+    // every JS/CSS bundle (abs.twimg.com) and t.co is X's link wrapper:
+    // both must be allowed top-level hosts or navigations get denied.
     builtin_web_provider(
       "grok",
       "Grok Bot",
-      "https://x.com/i/chat",
+      "https://x.com/i/flow/login?redirect_after_login=%2Fi%2Fchat",
       &[
-        "x.com", "twitter.com", "grok.com", "x.ai", "cursor.com", "accounts.google.com",
-        "appleid.apple.com", "idmsa.apple.com", "github.com",
+        "x.com", "twitter.com", "twimg.com", "t.co", "grok.com", "x.ai", "cursor.com",
+        "accounts.google.com", "appleid.apple.com", "idmsa.apple.com", "github.com",
       ],
     ),
     ProviderSpec {

@@ -137,6 +137,27 @@
       classify_top_level_url(&muse, &space_worker, false),
       NavigationDecision::AllowHttps
     );
+    // X login white screen regression: Grok must enter through the X
+    // login flow (not /i/chat, which blanks while logged out), and the
+    // twimg.com bundle host plus t.co wrapper must be allowed.
+    let grok = resolve_provider(&ProviderId::parse("grok").unwrap()).unwrap();
+    assert!(
+      grok.info.entry_url.starts_with("https://x.com/i/flow/login"),
+      "grok entry must be the X login flow, got {}",
+      grok.info.entry_url
+    );
+    for url in [
+      "https://x.com/i/flow/login?redirect_after_login=%2Fi%2Fchat",
+      "https://x.com/i/chat",
+      "https://abs.twimg.com/responsive-web/client-web/main.js",
+      "https://t.co/abc123",
+    ] {
+      assert_eq!(
+        classify_top_level_url(&grok, &Url::parse(url).unwrap(), false),
+        NavigationDecision::AllowHttps,
+        "{url} must be allowed for grok"
+      );
+    }
   }
 
   #[tokio::test]

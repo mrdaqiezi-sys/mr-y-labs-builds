@@ -2525,6 +2525,16 @@ impl SessionManager {
       builder = builder.data_directory(profile_dir.to_path_buf());
     }
 
+    // X login white screen fix: X serves a blank shell to the default
+    // WKWebView Safari UA / WebView2 UA in embedded views. Present a
+    // current desktop Chrome UA for the Grok (X) provider only; this
+    // must run after the macOS Safari UA assignment above.
+    if provider_spec.info.id.is_grok() {
+      builder = builder.user_agent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      );
+    }
+
     builder
   }
 

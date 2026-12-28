@@ -2575,9 +2575,18 @@ class AccountWebActivity : AppCompatActivity() {
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                val cleanUa = sanitizeAndroidUserAgent(userAgentString)
-                if (cleanUa != userAgentString) {
-                    userAgentString = cleanUa
+                if (spec.providerId.equals("grok", ignoreCase = true)) {
+                    // X login white screen fix: X serves a blank shell to
+                    // Android WebView UAs even after stripping "; wv".
+                    // Present a current desktop Chrome UA for X/Grok so
+                    // the login flow renders; wide viewport is already on.
+                    userAgentString =
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                } else {
+                    val cleanUa = sanitizeAndroidUserAgent(userAgentString)
+                    if (cleanUa != userAgentString) {
+                        userAgentString = cleanUa
+                    }
                 }
             }
             if (!isPopup && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
