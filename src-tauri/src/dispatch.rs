@@ -1613,6 +1613,35 @@ pub async fn dispatch_sync_from_server(
   Err(format!("连服务器同步失败：{last_err}"))
 }
 
+/// 私密收藏今日精选桥接（姚总 2026-12-29 要求接入自动抓取）：
+/// 每日约 10:24 定时检索把结果写到精选源 JSON，Labs 打开今日区时经此命令
+/// 拉取（前端 CSP 不放外部 connect，必须走 Rust）。只允许 https、响应限 256KB，
+/// 只返回 JSON 原文给前端校验（72 小时/点赞/转发齐全才入库）。
+#[tauri::command]
+pub async fn private_collection_fetch_daily(
+  webview: tauri::Webview,
+  url: String,
+) -> Result<Value, String> {
+  guard(&webview)?;
+  let url = url.trim();
+  if !url.starts_with("https://") || url.len() > 512 {
+    return Err("精选源地址须为 https".into());
+  }
+  let client = crate::platform::new_reqwest_client_builder()
+    .timeout(std::time::Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
+  let resp = client.get(url)
+    .header(reqwest::header::CACHE_CONTROL, "no-cache")
+    .send().await.map_err(|e| format!("精选源拉取失败: {e}"))?;
+  if !resp.status().is_success() {
+    return Err(format!("精选源 HTTP {}", resp.status()));
+  }
+  let bytes = resp.bytes().await.map_err(|e| format!("精选源读取失败: {e}"))?;
+  if bytes.len() > 256 * 1024 {
+    return Err("精选源响应超过 256KB 上限".into());
+  }
+  serde_json::from_slice(&bytes).map_err(|e| format!("精选源 JSON 解析失败: {e}"))
+}
+
 /// Open (or reuse) the store for the running app. Called once in setup.
 pub fn init_store(app: &AppHandle) -> std::sync::Arc<DispatchStore> {
   let dir = app

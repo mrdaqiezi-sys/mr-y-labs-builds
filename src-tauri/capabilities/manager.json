@@ -24,6 +24,7 @@
     "allow-server-console-request",
     "allow-dispatch-import-board",
     "allow-dispatch-sync-from-server",
+    "allow-private-collection-fetch-daily",
     "allow-dispatch-notification-action",
     "allow-dispatch-create-notification",
     "allow-dispatch-upsert-daily-report",

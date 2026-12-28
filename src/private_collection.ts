@@ -2,8 +2,14 @@
 // 数据存本机 localStorage（Labs 无空间数据库；刷新/重启不丢，不跨端同步）。
 // 只存链接卡片，不内嵌图片；简介默认模糊，点一下显示。
 // 今日精选：条目须带可核实的发布时间/点赞/转发；无今日条目如实显示「今日未找到」，不拿旧帖凑数。
-// 每日约 10:24 自动抓取 X 需后端/定时桥接，Labs 前端内无法自动抓取，未假装已接入。
+// 每日约 10:24 自动抓取已接入（姚总 2026-12-29）：定时检索结果写入精选源
+// JSON，Labs 打开今日区经 Rust 命令拉取校验后入库；找不到如实显示未找到。
+import { invoke } from "@tauri-apps/api/core";
 import { escapeHtml } from "./i18n";
+
+const DAILY_FEED_URL = "https://raw.githubusercontent.com/mrdaqiezi-sys/muse-ranch-bell-worker2/main/daily-pick.json";
+let dailySyncState = "";
+let dailySyncTried = "";
 
 interface Item {
   id: string; url: string; title: string; site: string; category: string;
@@ -120,7 +126,7 @@ export function renderPrivateCollection(): string {
   const todayPick = s.daily.find((d) => d.date === todayKey());
   let body = "";
   if (tab === "today") {
-    body = `<div class="pc-section">${todayKey()} · 每日约 10:24 精选（自动抓取需后端桥接，未接入时如实显示未找到）</div>${dailyHtml(todayPick, s.blurAll)}`;
+    body = `<div class="pc-section">${todayKey()} · 每日约 10:24 自动精选${dailySyncState ? ` · ${escapeHtml(dailySyncState)}` : ""}</div>${dailyHtml(todayPick, s.blurAll)}<button id="pc-daily-refresh" class="btn pc-wide" type="button">立即同步今日精选</button>`;
   } else if (tab === "collection") {
     const cats = ["全部", ...new Set(s.items.map((i) => i.category))];
     const q = search.trim().toLowerCase();
@@ -185,7 +191,32 @@ export function renderPrivateCollection(): string {
     </nav>`;
 }
 
+async function syncDailyPick(rerender: () => void): Promise<void> {
+  dailySyncState = "同步中…"; rerender();
+  try {
+    const feed = await invoke<{ date?: string; url?: string; publishedAt?: string; likes?: number | null; reposts?: number | null; note?: string; found?: boolean }>(
+      "private_collection_fetch_daily", { url: `${DAILY_FEED_URL}?t=${Date.now()}` });
+    const pub = new Date(String(feed.publishedAt || "").replace(" ", "T"));
+    const valid = feed.found !== false && /^https?:\/\//i.test(feed.url || "")
+      && feed.date === todayKey() && !Number.isNaN(pub.getTime())
+      && Date.now() - pub.getTime() <= 72 * 3600_000 && pub.getTime() <= Date.now()
+      && typeof feed.likes === "number" && typeof feed.reposts === "number";
+    if (!valid) { dailySyncState = "今日未找到（源已同步，无符合条目）"; rerender(); return; }
+    const s = load();
+    s.daily = s.daily.filter((d) => d.date !== todayKey());
+    s.daily.push({ id: uid(), date: todayKey(), url: feed.url!, publishedAt: feed.publishedAt!, likes: feed.likes!, reposts: feed.reposts!, note: feed.note || "" });
+    save(s); dailySyncState = "已同步"; rerender();
+  } catch (e) {
+    dailySyncState = `同步失败：${e instanceof Error ? e.message : String(e)}`; rerender();
+  }
+}
+
 export function bindPrivateCollection(rerender: () => void): void {
+  if (tab === "today" && dailySyncTried !== todayKey()) {
+    dailySyncTried = todayKey();
+    void syncDailyPick(rerender);
+  }
+  document.querySelector("#pc-daily-refresh")?.addEventListener("click", () => { void syncDailyPick(rerender); });
   const scroller = document.querySelector<HTMLElement>("#pc-scroll");
   if (scroller && scrollPos[tab] != null) scroller.scrollTop = scrollPos[tab]!;
   const rerenderKeep = () => { if (scroller) scrollPos[tab] = scroller.scrollTop; rerender(); };

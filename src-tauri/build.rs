@@ -26,6 +26,7 @@ const APP_COMMANDS: &[&str] = &[
   "dispatch_notification_action",
   "dispatch_import_board",
   "dispatch_sync_from_server",
+  "private_collection_fetch_daily",
   "server_console_request",
   "check_accounts_proxy_health",
   "save_proxy_pool",

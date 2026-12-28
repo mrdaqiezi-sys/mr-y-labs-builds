@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-private-collection-fetch-daily"
+description = "Enables the private_collection_fetch_daily command without any pre-configured scope."
+commands.allow = ["private_collection_fetch_daily"]
+
+[[permission]]
+identifier = "deny-private-collection-fetch-daily"
+description = "Denies the private_collection_fetch_daily command without any pre-configured scope."
+commands.deny = ["private_collection_fetch_daily"]
