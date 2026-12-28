@@ -25428,8 +25428,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     try {
       const nextState = await invoke<ManagerSnapshot>("update_relay_proxy_settings", {
         enabled,
-        poolId: null,
-        nodeId: null,
         manualUrl,
         bypassTun,
         enableIpv6,

@@ -1548,16 +1548,7 @@ impl SessionManager {
           let Ok(proxy) = Self::resolve_account_effective_proxy(&locked.store, acc) else {
             break;
           };
-          let tz = acc.timezone.clone().or_else(|| {
-            acc.proxy_pool_id.as_deref().and_then(|pid| {
-              locked
-                .store
-                .proxy_pools
-                .iter()
-                .find(|p| p.id == pid)
-                .and_then(|p| p.timezone.clone())
-            })
-          });
+          let tz = acc.timezone.clone();
           let chat = locked.store.cue_direct_chats.iter().find(|c| {
             c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &key.provider_id
               && c.account_uuid == uuid

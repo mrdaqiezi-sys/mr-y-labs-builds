@@ -24,7 +24,7 @@ use crate::storage::{
   GroupChatRecord, GroupMediaAttachment, GroupMemberRole, GroupRelayTemplate,
   GroupRelayTemplateStep, GroupReplyStatus, GroupReplyTask, GroupSharedSkill, GroupTaskCard,
   GroupTaskCardStatus, GroupTaskKind, GroupWorkflowMode, MAX_GROUP_RELAY_HOPS, MessageWrites,
-  NoteRecord, PromptTemplate, ProxyPool, QuotaDetail, SubscriptionNode, TaskDeliverable,
+  NoteRecord, PromptTemplate, ProxyPool, QuotaDetail, TaskDeliverable,
 };
 #[cfg_attr(not(desktop), allow(unused_imports))]
 use serde::{Deserialize, Serialize};
@@ -181,17 +181,6 @@ pub struct ManagerSnapshot {
   pub remote_control_sync_allowed: bool,
   #[serde(default)]
   pub cloud_account: crate::storage::CloudAccountSnapshot,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProxyPoolNodeTestResult {
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub node_id: Option<String>,
-  pub proxy: String,
-  pub ok: bool,
-  pub latency_ms: u64,
-  pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2714,79 +2703,6 @@ impl SessionManager {
     }
   }
 
-  fn resolve_account_pool_route_candidates(
-    store: &AccountsStoreFile,
-    pool_id: &str,
-    account_uuid: &str,
-    provider_id: &str,
-    alias: Option<&str>,
-    session_nonce: Option<&str>,
-    preferred_node_id: Option<&str>,
-    expand_rand: bool,
-  ) -> Result<Option<(String, Vec<(String, String, Url)>, usize, bool, bool)>, String> {
-    let Some(pool) = store.proxy_pools.iter().find(|p| p.id == pool_id) else {
-      return Ok(None);
-    };
-    let sb_nodes = crate::singbox_sidecar::get_pool_local_nodes(&pool.id);
-    let mut candidates: Vec<(String, String, Url)> =
-      Vec::with_capacity(pool.proxies.len() + sb_nodes.len());
-    for raw in &pool.proxies {
-      let resolved = platform::resolve_proxy_url_template_with_session(
-        raw,
-        provider_id,
-        account_uuid,
-        alias,
-        session_nonce,
-        expand_rand,
-      );
-      if let Some(url) = platform::parse_account_proxy(&resolved)? {
-        candidates.push((format!("manual:{raw}"), raw.clone(), url));
-      }
-    }
-    for n in sb_nodes {
-      #[cfg(mobile)]
-      if !pool.subscription_nodes.iter().any(|node| node.enabled && node.id == n.node_id) {
-        continue;
-      }
-      #[cfg(mobile)]
-      let proxy_url = if expand_rand {
-        n.url
-      } else {
-        let port = n.url.port().ok_or_else(|| "订阅节点缺少本地端口".to_string())?;
-        Url::parse(&format!("socks5h://127.0.0.1:{port}")).map_err(|error| error.to_string())?
-      };
-      #[cfg(desktop)]
-      let proxy_url = n.url;
-      candidates.push((n.node_id, n.name, proxy_url));
-    }
-    if let Some(preferred) = preferred_node_id
-      .map(str::trim)
-      .filter(|id| !id.is_empty())
-    {
-      candidates.retain(|(id, _, _)| id == preferred);
-    }
-    if candidates.is_empty() {
-      return Ok(None);
-    }
-    let clean_pref = preferred_node_id.map(str::trim).filter(|s| !s.is_empty());
-    let (active_idx, pinned) = match clean_pref.and_then(|pref| {
-      candidates.iter().position(|(id, _, _)| id == pref)
-    }) {
-      Some(idx) => (idx, true),
-      None => (
-        crate::proxy_bridge::hash_pool_node_index(account_uuid, candidates.len()),
-        false,
-      ),
-    };
-    Ok(Some((
-      pool.name.clone(),
-      candidates,
-      active_idx,
-      pinned,
-      pool.dynamic_rotating,
-    )))
-  }
-
   #[allow(dead_code)]
   pub async fn app_data_dir(&self) -> PathBuf {
     self.inner.lock().await.app_data_dir.clone()
@@ -2799,36 +2715,8 @@ impl SessionManager {
     scope_id: &str,
     platform_tag: &str,
     label: Option<&str>,
-    proxy_pool_id: Option<&str>,
     proxy_url: Option<&str>,
   ) -> Result<Option<Url>, String> {
-    let locked = self.inner.lock().await;
-    if let Some(pool_id) = proxy_pool_id.map(str::trim).filter(|s| !s.is_empty()) {
-      if let Some((_, candidates, active_idx, pinned, dynamic_rotating)) =
-        Self::resolve_account_pool_route_candidates(
-          &locked.store,
-          pool_id,
-          scope_id,
-          platform_tag,
-          label,
-          None,
-          None,
-          false,
-        )?
-      {
-        let urls = candidates.into_iter().map(|(_, _, u)| u).collect();
-        let preferred_idx = if pinned { Some(active_idx) } else { None };
-        let local_url = crate::proxy_bridge::resolve_pool_http_proxy(
-          scope_id,
-          pool_id,
-          urls,
-          preferred_idx,
-          dynamic_rotating,
-        )?;
-        return Ok(Some(local_url));
-      }
-      return Err("绑定的Clash没有可用节点".to_string());
-    }
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
       let expanded = platform::resolve_proxy_url_template_with_session(
         raw_proxy,
@@ -2847,35 +2735,6 @@ impl SessionManager {
     store: &AccountsStoreFile,
     account: &AccountRecord,
   ) -> Result<Option<Url>, String> {
-    if let Some(pool_id) = account.proxy_pool_id.as_deref() {
-      if let Some((_, candidates, active_idx, pinned, dynamic_rotating)) =
-        Self::resolve_account_pool_route_candidates(
-          store,
-          pool_id,
-          &account.uuid,
-          account.provider_id.as_str(),
-          Some(&account.alias),
-          account.proxy_session_nonce.as_deref(),
-          account.proxy_pool_node_id.as_deref(),
-          false,
-        )?
-      {
-        let urls = candidates.into_iter().map(|(_, _, u)| u).collect();
-        let preferred_idx = if pinned { Some(active_idx) } else { None };
-        let local_url = crate::proxy_bridge::resolve_pool_http_proxy(
-          &account.uuid,
-          pool_id,
-          urls,
-          preferred_idx,
-          dynamic_rotating,
-        )?;
-        return Ok(Some(local_url));
-      }
-      if let Some(err) = crate::singbox_sidecar::last_sync_error() {
-        return Err(format!("Clash内核未就绪，已阻止直连（{err}）"));
-      }
-      return Err("绑定的Clash或指定节点不可用，已阻止直连".to_string());
-    }
     let resolved_single = platform::resolve_proxy_url_template_with_session(
       account.proxy_url.as_deref().unwrap_or_default(),
       account.provider_id.as_str(),
@@ -2884,8 +2743,7 @@ impl SessionManager {
       account.proxy_session_nonce.as_deref(),
       false,
     );
-    if account.proxy_pool_id.is_none()
-      && account.proxy_via_relay
+    if account.proxy_via_relay
       && !resolved_single.trim().is_empty()
       && store.settings.relay_proxy.enabled
     {
@@ -2900,11 +2758,7 @@ impl SessionManager {
         return Ok(Some(local_url));
       }
       #[cfg(any(desktop, mobile))]
-      if crate::singbox_sidecar::resolve_relay_outbound(
-        &store.settings.relay_proxy,
-        &store.proxy_pools,
-      )
-      .is_some()
+      if crate::singbox_sidecar::resolve_relay_outbound(&store.settings.relay_proxy).is_some()
       {
         return Err("中转链式代理未就绪，已阻止绕过中转直连".to_string());
       }
@@ -2912,112 +2766,9 @@ impl SessionManager {
     platform::parse_account_proxy(&resolved_single)
   }
 
-  #[cfg_attr(not(desktop), allow(dead_code))]
-  fn sync_bound_pool_routes(store: &AccountsStoreFile, pool_id: &str) {
-    #[cfg(desktop)]
-    {
-      let Some(pool) = store.proxy_pools.iter().find(|p| p.id == pool_id) else {
-        return;
-      };
-      let mut has_template = false;
-      let mut parsed: Vec<Url> = Vec::new();
-      for p in &pool.proxies {
-        if platform::proxy_url_has_account_template(p) {
-          has_template = true;
-        }
-        if let Ok(Some(u)) = platform::parse_account_proxy(p) {
-          parsed.push(u);
-        }
-      }
-      parsed.extend(crate::singbox_sidecar::get_pool_local_proxies(&pool.id));
-      if !has_template && !parsed.is_empty() {
-        crate::proxy_bridge::sync_pool_routes(&pool.id, &parsed, pool.dynamic_rotating);
-      }
-    }
-    for acc in store
-      .accounts
-      .iter()
-      .filter(|a| a.proxy_pool_id.as_deref() == Some(pool_id))
-    {
-      if let Ok(Some((_, candidates, active_idx, pinned, dynamic_rotating))) =
-        Self::resolve_account_pool_route_candidates(
-          store,
-          pool_id,
-          &acc.uuid,
-          acc.provider_id.as_str(),
-          Some(&acc.alias),
-          acc.proxy_session_nonce.as_deref(),
-          acc.proxy_pool_node_id.as_deref(),
-          false,
-        )
-      {
-        let urls = candidates.into_iter().map(|(_, _, u)| u).collect();
-        let preferred_idx = if pinned { Some(active_idx) } else { None };
-        crate::proxy_bridge::update_account_pool_route_if_present(
-          &acc.uuid,
-          pool_id,
-          urls,
-          preferred_idx,
-          dynamic_rotating,
-        );
-      } else {
-        crate::proxy_bridge::update_account_pool_route_if_present(
-          &acc.uuid, pool_id, Vec::new(), None, false,
-        );
-      }
-    }
-  }
-
-  fn expand_proxy_pool_entries(raw_lines: &[String]) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for raw in raw_lines {
-      let trimmed = raw.trim();
-      if trimmed.is_empty() || trimmed.starts_with('#') {
-        continue;
-      }
-      if let Some((prefix, range_part)) = trimmed.rsplit_once(':') {
-        let range_clean = range_part.trim_end_matches('/');
-        if let Some((start_s, end_s)) = range_clean.split_once('-') {
-          if !start_s.is_empty()
-            && !end_s.is_empty()
-            && start_s.bytes().all(|b| b.is_ascii_digit())
-            && end_s.bytes().all(|b| b.is_ascii_digit())
-          {
-            let start_p: u16 = start_s.parse().map_err(|_| format!("端口范围无效: {trimmed}"))?;
-            let end_p: u16 = end_s.parse().map_err(|_| format!("端口范围无效: {trimmed}"))?;
-            if start_p == 0 || end_p < start_p || end_p - start_p > 100 {
-              return Err(format!("端口范围无效或跨度过大(最多100个): {trimmed}"));
-            }
-            for port in start_p..=end_p {
-              let candidate = format!("{prefix}:{port}");
-              let parsed = platform::parse_account_proxy(&candidate)?
-                .ok_or_else(|| format!("代理地址无效: {candidate}"))?;
-              let normalized = platform::format_account_proxy(&parsed);
-              if seen.insert(normalized.clone()) {
-                out.push(normalized);
-              }
-            }
-            continue;
-          }
-        }
-      }
-      let parsed = platform::parse_account_proxy(trimmed)?
-        .ok_or_else(|| format!("代理地址无效: {trimmed}"))?;
-      let normalized = platform::format_account_proxy(&parsed);
-      if seen.insert(normalized.clone()) {
-        out.push(normalized);
-      }
-    }
-    if out.is_empty() {
-      return Err("请至少输入一条有效代理地址".to_string());
-    }
-    Ok(out)
-  }
-
   fn sync_chained_account_routes(store: &AccountsStoreFile) {
     for acc in &store.accounts {
-      if acc.proxy_pool_id.is_none() && acc.proxy_via_relay {
+      if acc.proxy_via_relay {
         let urls: Vec<Url> = if store.settings.relay_proxy.enabled {
           crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid)
             .into_iter()
@@ -3039,22 +2790,18 @@ impl SessionManager {
   pub(crate) async fn sync_singbox_runtime(&self, app: &AppHandle) -> Result<(), String> {
     #[cfg(desktop)]
     {
-      let (pools, relay_proxy, accounts) = {
+      let (relay_proxy, accounts) = {
         let locked = self.inner.lock().await;
         (
-          locked.store.proxy_pools.clone(),
           locked.store.settings.relay_proxy.clone(),
           locked.store.accounts.clone(),
         )
       };
-      crate::singbox_sidecar::sync_runtime(app, &pools, &relay_proxy, &accounts).await?;
+      crate::singbox_sidecar::sync_runtime(app, &relay_proxy, &accounts).await?;
       let store_snapshot = {
         let locked = self.inner.lock().await;
         locked.store.clone()
       };
-      for pool in &pools {
-        Self::sync_bound_pool_routes(&store_snapshot, &pool.id);
-      }
       Self::sync_chained_account_routes(&store_snapshot);
     }
     #[cfg(mobile)]
@@ -3062,25 +2809,18 @@ impl SessionManager {
       let _ = app;
       static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
       let _sync_guard = SYNC_LOCK.lock().await;
-      let (pools, relay_proxy, accounts) = {
+      let (relay_proxy, accounts) = {
         let locked = self.inner.lock().await;
         (
-          locked.store.proxy_pools.clone(),
           locked.store.settings.relay_proxy.clone(),
           locked.store.accounts.clone(),
         )
       };
-      let result = crate::singbox_sidecar::sync_runtime(&pools, &relay_proxy, &accounts).await;
+      let result = crate::singbox_sidecar::sync_runtime(&relay_proxy, &accounts).await;
       let locked = self.inner.lock().await;
-      for pool in &locked.store.proxy_pools {
-        Self::sync_bound_pool_routes(&locked.store, &pool.id);
-      }
       Self::sync_chained_account_routes(&locked.store);
       for account in &locked.store.accounts {
-        if account.proxy_pool_id.as_ref().is_none_or(|pool_id| {
-          !locked.store.proxy_pools.iter().any(|pool| &pool.id == pool_id)
-        }) && !account.proxy_via_relay
-        {
+        if !account.proxy_via_relay {
           crate::proxy_bridge::update_account_pool_route_if_present(
             &account.uuid, "", Vec::new(), None, false,
           );

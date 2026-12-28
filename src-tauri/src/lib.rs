@@ -1,6 +1,5 @@
 #[cfg(desktop)]
 mod browser_bridge;
-mod clash_core;
 mod desktop_tools;
 mod dispatch;
 mod doc_extract;
@@ -51,7 +50,6 @@ use storage::{
   AccountKey, BrowserBridgeStatus, ComputerUseSettings, ExternalAgentKind,
   GroupMemberRole, GroupSharedSkill, GroupWorkflowMode, ImChannelConfig, ImChannelRuntimeStatus,
   ImWechatQrPollResult, ImWechatQrStartResult, LocalMcpStatus, McpServerConfig, McpToolTestResult,
-  SubscriptionNode,
 };
 use sync_bundle::{
   CloudSyncConfigQrResult, CloudSyncPushResult, CloudSyncRequestConfig, CloudSyncTestResult,
@@ -108,8 +106,6 @@ async fn add_account(
   proxy_url: Option<String>,
   timezone: Option<String>,
   raw_cookies: Option<String>,
-  proxy_pool_id: Option<String>,
-  proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
@@ -120,8 +116,6 @@ async fn add_account(
       proxy_url.as_deref(),
       timezone.as_deref(),
       raw_cookies.as_deref(),
-      proxy_pool_id.as_deref(),
-      proxy_pool_node_id.as_deref(),
       proxy_via_relay,
     )
     .await
@@ -137,8 +131,6 @@ async fn rename_account(
   alias: String,
   proxy_url: Option<String>,
   timezone: Option<String>,
-  proxy_pool_id: Option<String>,
-  proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
@@ -149,8 +141,6 @@ async fn rename_account(
       &alias,
       proxy_url.as_deref(),
       timezone.as_deref(),
-      proxy_pool_id.as_deref(),
-      proxy_pool_node_id.as_deref(),
       proxy_via_relay,
     )
     .await
@@ -1462,8 +1452,6 @@ async fn test_account_proxy(
   provider_id: String,
   proxy_url: String,
   account_uuid: Option<String>,
-  proxy_pool_id: Option<String>,
-  proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
 ) -> Result<ProxyTestResult, String> {
   if webview.label() != "manager" {
@@ -1475,8 +1463,6 @@ async fn test_account_proxy(
       &provider_id,
       &proxy_url,
       account_uuid.as_deref(),
-      proxy_pool_id.as_deref(),
-      proxy_pool_node_id.as_deref(),
       proxy_via_relay,
     )
     .await
@@ -1488,8 +1474,6 @@ async fn update_relay_proxy_settings(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   enabled: bool,
-  pool_id: Option<String>,
-  node_id: Option<String>,
   manual_url: Option<String>,
   bypass_tun: Option<bool>,
   enable_ipv6: Option<bool>,
@@ -1501,27 +1485,12 @@ async fn update_relay_proxy_settings(
     .update_relay_proxy_settings(
       &app,
       enabled,
-      pool_id.as_deref(),
-      node_id.as_deref(),
       manual_url.as_deref(),
       bypass_tun,
       enable_ipv6,
     )
     .await
 }
-
-#[tauri::command]
-async fn fetch_subscription_nodes(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  source: String,
-) -> Result<Vec<SubscriptionNode>, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以拉取订阅节点".to_string());
-  }
-  mgr.fetch_subscription_nodes(&source).await
-}
-
 
 /// Server control panel: real backend call (no simulation).
 /// Contract: GET {base}/api/status, GET {base}/api/logs,
@@ -1587,47 +1556,6 @@ async fn server_control_request(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn save_proxy_pool(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  id: Option<String>,
-  name: String,
-  raw_proxies: Vec<String>,
-  timezone: Option<String>,
-  account_keys: Vec<AccountKey>,
-  subscription_url: Option<String>,
-  node_filter: Option<String>,
-  subscription_nodes: Option<Vec<SubscriptionNode>>,
-  bypass_tun: Option<bool>,
-  dynamic_rotating: Option<bool>,
-  allow_skip_cert_verify: Option<bool>,
-  enable_ipv6: Option<bool>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以配置Clash".to_string());
-  }
-  mgr
-    .save_proxy_pool(
-      &app,
-      id.as_deref(),
-      &name,
-      &raw_proxies,
-      timezone.as_deref(),
-      &account_keys,
-      subscription_url.as_deref(),
-      node_filter.as_deref(),
-      subscription_nodes,
-      bypass_tun.unwrap_or(true),
-      dynamic_rotating.unwrap_or(false),
-      allow_skip_cert_verify.unwrap_or(false),
-      enable_ipv6,
-    )
-    .await
-}
-
-#[tauri::command]
 async fn rotate_account_proxy_session(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1640,47 +1568,6 @@ async fn rotate_account_proxy_session(
   }
   mgr
     .rotate_account_proxy_session(&app, &provider_id, &uuid)
-    .await
-}
-
-#[tauri::command]
-async fn delete_proxy_pool(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  pool_id: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以删除Clash".to_string());
-  }
-  mgr.delete_proxy_pool(&app, &pool_id).await
-}
-
-#[tauri::command]
-async fn test_proxy_pool(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  provider_id: String,
-  raw_proxies: Vec<String>,
-  subscription_nodes: Option<Vec<SubscriptionNode>>,
-  bypass_tun: Option<bool>,
-  allow_skip_cert_verify: Option<bool>,
-  enable_ipv6: Option<bool>,
-) -> Result<Vec<session_manager::ProxyPoolNodeTestResult>, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以测速Clash".to_string());
-  }
-  mgr
-    .test_proxy_pool(
-      &app,
-      &provider_id,
-      &raw_proxies,
-      subscription_nodes,
-      bypass_tun.unwrap_or(true),
-      allow_skip_cert_verify.unwrap_or(false),
-      enable_ipv6,
-    )
     .await
 }
 
@@ -4445,7 +4332,6 @@ pub fn run() {
       rename_account,
       test_account_proxy,
       update_relay_proxy_settings,
-      fetch_subscription_nodes,
       server_control_request,
       dispatch_get_board,
       dispatch_upsert_worker,
@@ -4466,10 +4352,7 @@ pub fn run() {
       dispatch_import_board,
       dispatch_sync_from_server,
       server_console_request,
-      save_proxy_pool,
       rotate_account_proxy_session,
-      delete_proxy_pool,
-      test_proxy_pool,
       check_accounts_proxy_health,
       copy_account_cookie,
       import_account_cookies,

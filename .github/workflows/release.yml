@@ -104,8 +104,6 @@ jobs:
       - run: npm ci
       - name: Fetch sing-box sidecar binaries
         run: node scripts/fetch-sing-box.mjs --targets ${{ matrix.targets }}
-      - name: Fetch Clash core sidecar binaries
-        run: node scripts/fetch-clash-core.mjs --targets ${{ matrix.targets }}
       - name: Build social-bridge sidecar binaries
         if: steps.pro_overlay.outputs.enabled == 'true'
         run: node .pro-overlay/scripts/build-social-bridge.mjs --targets ${{ matrix.targets }} --out-dir src-tauri/binaries
@@ -235,8 +233,6 @@ jobs:
           workspaces: ./src-tauri -> target
       - run: npm ci
       - run: npm run tauri -- android init --ci --skip-targets-install
-      - name: Fetch Clash core for Android (jniLibs)
-        run: node scripts/fetch-clash-core.mjs --targets aarch64-linux-android
       - name: Set localized Android launcher name
         run: |
           python3 - <<'PY'

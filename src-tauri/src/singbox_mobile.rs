@@ -1,11 +1,9 @@
 use super::{
   apply_probe_route_info, build_manual_proxy_outbound, build_singbox_config_full,
-  collect_active_pool_nodes_for_accounts, resolve_relay_outbound, ChainedAccountSpec,
-  PoolLocalNode, RelayOutboundSpec,
+  resolve_relay_outbound, ChainedAccountSpec, RelayOutboundSpec,
 };
-use crate::storage::{AccountRecord, ProxyPool, RelayProxyConfig, SubscriptionNode};
-use futures_util::{stream, StreamExt};
-use serde_json::{json, Value};
+use crate::storage::{AccountRecord, RelayProxyConfig};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
@@ -16,7 +14,6 @@ use url::Url;
 
 type Start = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> usize;
 type Stop = unsafe extern "C" fn(usize);
-type NodeProbe = (String, String, Result<(u64, String), String>);
 
 #[cfg(target_os = "ios")]
 extern "C" {
@@ -55,29 +52,6 @@ struct Engine {
 }
 
 impl Engine {
-  fn start(
-    ports: &[u16],
-    nodes: &[&SubscriptionNode],
-    relay: Option<&RelayOutboundSpec>,
-    relay_port: Option<u16>,
-    chained: &[(u16, &ChainedAccountSpec)],
-    enable_ipv6: bool,
-  ) -> Result<Self, String> {
-    let entries: Vec<_> = ports
-      .iter()
-      .zip(nodes)
-      .map(|(&port, &node)| (port, node, false))
-      .collect();
-    Self::start_config(build_singbox_config_full(
-      &entries,
-      relay,
-      relay_port,
-      chained,
-      None,
-      enable_ipv6,
-    ))
-  }
-
   fn start_config(config: Value) -> Result<Self, String> {
     let config = CString::new(config.to_string()).map_err(|err| err.to_string())?;
     let (start, stop) = engine_api()?;
@@ -97,20 +71,9 @@ impl Drop for Engine {
   }
 }
 
-struct ClashChild(std::process::Child);
-
-impl Drop for ClashChild {
-  fn drop(&mut self) {
-    let _ = self.0.kill();
-    let _ = self.0.wait();
-  }
-}
-
 struct Runtime {
   _engine: Option<Engine>,
-  _clash_child: Option<ClashChild>,
   signature: [u8; 32],
-  pools: HashMap<String, Vec<PoolLocalNode>>,
   chained: HashMap<String, Url>,
   relay_url: Option<Url>,
 }
@@ -132,8 +95,6 @@ impl RuntimeState {
 }
 
 static RUNTIME: Mutex<RuntimeState> = Mutex::new(RuntimeState::new());
-static MOBILE_POOL_SKIPPED_NODES: Mutex<Option<HashMap<(String, String), String>>> =
-  Mutex::new(None);
 static LAST_SYNC_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn last_sync_error() -> Option<String> {
@@ -148,12 +109,9 @@ fn set_last_sync_error(err: Option<String>) {
 
 fn is_runtime_listening(runtime: &Runtime) -> bool {
   let probe_url = runtime
-    .pools
-    .values()
-    .flat_map(|nodes| nodes.iter().map(|n| &n.url))
-    .chain(runtime.relay_url.as_ref())
-    .chain(runtime.chained.values())
-    .next();
+    .relay_url
+    .as_ref()
+    .or_else(|| runtime.chained.values().next());
   let Some(url) = probe_url else {
     return true;
   };
@@ -175,181 +133,11 @@ fn allocate_ports(count: usize) -> Result<Vec<u16>, String> {
         .map(|listener| listener.local_addr().map(|address| address.port()))
         .collect()
     })
-    .map_err(|error| format!("分配订阅节点本地端口失败: {error}"))
-}
-
-fn standalone_node(node: &SubscriptionNode) -> SubscriptionNode {
-  let mut node = node.clone();
-  if let Some(outbound) = node.outbound.as_object_mut() {
-    super::sanitize_singbox_outbound(outbound);
-  }
-  node
-}
-
-fn check_nodes_subset_mobile(
-  nodes: &[&SubscriptionNode],
-  enable_ipv6: bool,
-) -> Result<(), String> {
-  if nodes.is_empty() {
-    return Ok(());
-  }
-  let entries: Vec<_> = nodes.iter().map(|node| (0, *node, false)).collect();
-  let mut config = build_singbox_config_full(&entries, None, None, &[], None, enable_ipv6);
-  config["inbounds"] = json!([]);
-  config["route"] = json!({ "final": "direct" });
-  Engine::start_config(config).map(drop)
-}
-
-fn partition_valid_nodes_mobile_recursive(
-  nodes: &[&SubscriptionNode],
-  indices: &[usize],
-  enable_ipv6: bool,
-  valid: &mut Vec<usize>,
-  invalid: &mut Vec<(usize, String)>,
-) {
-  if indices.is_empty() {
-    return;
-  }
-  let subset: Vec<&SubscriptionNode> = indices.iter().map(|&i| nodes[i]).collect();
-  match check_nodes_subset_mobile(&subset, enable_ipv6) {
-    Ok(()) => valid.extend_from_slice(indices),
-    Err(err) => {
-      if indices.len() == 1 {
-        invalid.push((indices[0], err));
-      } else {
-        let mid = indices.len() / 2;
-        partition_valid_nodes_mobile_recursive(
-          nodes,
-          &indices[..mid],
-          enable_ipv6,
-          valid,
-          invalid,
-        );
-        partition_valid_nodes_mobile_recursive(
-          nodes,
-          &indices[mid..],
-          enable_ipv6,
-          valid,
-          invalid,
-        );
-      }
-    }
-  }
-}
-
-fn partition_valid_nodes_mobile(
-  nodes: &[&SubscriptionNode],
-  enable_ipv6: bool,
-) -> (Vec<usize>, Vec<(usize, String)>) {
-  let all: Vec<usize> = (0..nodes.len()).collect();
-  let mut valid = Vec::with_capacity(nodes.len());
-  let mut invalid = Vec::new();
-  partition_valid_nodes_mobile_recursive(nodes, &all, enable_ipv6, &mut valid, &mut invalid);
-  (valid, invalid)
+    .map_err(|error| format!("分配本地代理端口失败: {error}"))
 }
 
 fn loopback_url(port: u16) -> Url {
   Url::parse(&super::local_proxy_url(port)).expect("valid loopback proxy URL")
-}
-
-fn clash_bin_mobile() -> Option<std::path::PathBuf> {
-  #[cfg(target_os = "android")]
-  {
-    crate::clash_core::resolve_android_clash_core()
-  }
-  #[cfg(not(target_os = "android"))]
-  {
-    None
-  }
-}
-
-/// Start the Clash core for Clash-origin nodes (verbatim proxies).
-/// Returns the child; listeners are `ports` (one per node).
-fn start_clash_mobile(
-  bin: &std::path::Path,
-  nodes: &[&SubscriptionNode],
-  ports: &[u16],
-  controller_port: u16,
-  enable_ipv6: bool,
-  allow_skip_cert_verify: bool,
-) -> Result<ClashChild, String> {
-  let bindings: Vec<(u16, usize)> = ports
-    .iter()
-    .copied()
-    .enumerate()
-    .map(|(idx, port)| (port, idx))
-    .collect();
-  let secret = super::local_inbound_credentials().1.clone();
-  let cfg = crate::clash_core::build_clash_config(
-    nodes,
-    &bindings,
-    &crate::clash_core::ClashConfigOptions {
-      controller_port,
-      secret: &secret,
-      inbound_user: &super::local_inbound_credentials().0,
-      inbound_pass: &super::local_inbound_credentials().1,
-      bypass_iface: None,
-      enable_ipv6,
-      allow_skip_cert_verify,
-    },
-  );
-  let yaml = crate::clash_core::clash_config_yaml(&cfg)?;
-  #[cfg(target_os = "android")]
-  let mut child = crate::clash_core::spawn_android_clash_core(bin, &yaml)?;
-  // 显式标注 Child 类型：非安卓（含 iOS）分支直接 return 时 child 推断为 !，
-  // 后续 try_wait/kill/wait 会报 E0599（iOS CI 构建失败根因）。
-  #[cfg(not(target_os = "android"))]
-  let mut child: std::process::Child = {
-    let _ = yaml;
-    return Err("当前平台不支持 Clash 内核".to_string());
-  };
-  let mut wait_ports: Vec<u16> = ports.to_vec();
-  wait_ports.push(controller_port);
-  for _ in 0..30 {
-    if let Ok(Some(status)) = child.try_wait() {
-      return Err(format!("Clash 内核启动后异常退出 ({status})"));
-    }
-    let ready = wait_ports.iter().all(|port| {
-      std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], *port)),
-        std::time::Duration::from_millis(120),
-      )
-      .is_ok()
-    });
-    if ready {
-      return Ok(ClashChild(child));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(100));
-  }
-  let _ = child.kill();
-  let _ = child.wait();
-  Err("等待 Clash 内核本地端口就绪超时".to_string())
-}
-
-pub fn get_pool_local_nodes(pool_id: &str) -> Vec<PoolLocalNode> {
-  RUNTIME
-    .lock()
-    .ok()
-    .and_then(|state| state.current.as_ref()?.pools.get(pool_id).cloned())
-    .unwrap_or_default()
-}
-
-pub fn get_skipped_pool_node_reason(pool_id: &str, node_id: &str) -> Option<String> {
-  MOBILE_POOL_SKIPPED_NODES
-    .lock()
-    .ok()
-    .and_then(|guard| {
-      guard
-        .as_ref()
-        .and_then(|map| map.get(&(pool_id.to_string(), node_id.to_string())).cloned())
-    })
-}
-
-pub fn get_pool_local_proxies(pool_id: &str) -> Vec<Url> {
-  get_pool_local_nodes(pool_id)
-    .into_iter()
-    .map(|node| node.url)
-    .collect()
 }
 
 pub fn get_chained_account_proxy(account_uuid: &str) -> Option<Url> {
@@ -376,49 +164,16 @@ pub fn shutdown_all() {
   drop(previous);
 }
 
-pub async fn validate_subscription_nodes(
-  nodes: &[SubscriptionNode],
-  enable_ipv6: bool,
-) -> Result<(), String> {
-  let nodes: Vec<_> = nodes
-    .iter()
-    .filter(|node| node.enabled)
-    .map(standalone_node)
-    .collect();
-  if nodes.is_empty() {
-    return Ok(());
-  }
-  tokio::task::spawn_blocking(move || {
-    let entries: Vec<_> = nodes.iter().map(|node| (0, node, false)).collect();
-    let mut config = build_singbox_config_full(&entries, None, None, &[], None, enable_ipv6);
-    config["inbounds"] = json!([]);
-    config["route"] = json!({ "final": "direct" });
-    Engine::start_config(config).map(drop)
-  })
-  .await
-  .map_err(|error| format!("校验订阅节点失败: {error}"))?
-}
-
 pub async fn sync_runtime(
-  pools: &[ProxyPool],
   relay: &RelayProxyConfig,
   accounts: &[AccountRecord],
 ) -> Result<(), String> {
   let enable_ipv6 = relay.enable_ipv6;
-  super::set_allow_skip_cert_verify(pools.iter().any(|p| p.allow_skip_cert_verify));
-  let entries: Vec<_> = pools
-    .iter()
-    .flat_map(|pool| {
-      collect_active_pool_nodes_for_accounts(pool, accounts)
-        .into_iter()
-        .map(|node| (&pool.id, node))
-    })
-    .collect();
-  let relay_spec = resolve_relay_outbound(relay, pools);
+  let relay_spec = resolve_relay_outbound(relay);
   let chained_specs: Vec<ChainedAccountSpec> = if relay_spec.is_some() {
     accounts
       .iter()
-      .filter(|a| a.proxy_pool_id.is_none() && a.proxy_via_relay)
+      .filter(|a| a.proxy_via_relay)
       .filter_map(|a| {
         let raw = a.proxy_url.as_deref()?.trim();
         if raw.is_empty() {
@@ -448,9 +203,6 @@ pub async fn sync_runtime(
   let mut hasher = Sha256::new();
   hasher.update(if enable_ipv6 { b"v6:1" } else { b"v6:0" });
   hasher.update(if super::has_ipv4_route() { b"v4:1" } else { b"v4:0" });
-  for (pool_id, node) in &entries {
-    hasher.update(serde_json::to_vec(&(pool_id, node)).map_err(|error| error.to_string())?);
-  }
   if let Some(ref rs) = relay_spec {
     hasher.update(b"RELAY|");
     hasher.update(rs.outbound.to_string().as_bytes());
@@ -469,7 +221,7 @@ pub async fn sync_runtime(
     if state.closed {
       return Ok(());
     }
-    if entries.is_empty() && relay_spec.is_none() && state.current.is_none() {
+    if relay_spec.is_none() && state.current.is_none() {
       return Ok(());
     }
     if state.current.as_ref().map(|runtime| runtime.signature) == Some(signature)
@@ -481,12 +233,8 @@ pub async fn sync_runtime(
     state.generation = state.generation.wrapping_add(1);
     state.generation
   };
-  let entries: Vec<_> = entries
-    .into_iter()
-    .map(|(pool_id, node)| (pool_id.clone(), standalone_node(node)))
-    .collect();
   tokio::task::spawn_blocking(move || {
-    if entries.is_empty() && relay_spec.is_none() {
+    if relay_spec.is_none() {
       let mut state = RUNTIME
         .lock()
         .map_err(|_| "移动端 sing-box 状态锁异常".to_string())?;
@@ -496,123 +244,32 @@ pub async fn sync_runtime(
       let previous = state.current.take();
       drop(state);
       drop(previous);
-      if let Ok(mut guard) = MOBILE_POOL_SKIPPED_NODES.lock() {
-        if let Some(ref mut map) = *guard {
-          map.clear();
-        }
-      }
       return Ok(());
     }
-    let allow_skip = super::allow_skip_cert_verify();
     let next = (|| {
-      // Dual-core: Clash-origin nodes on the Clash core (verbatim),
-      // the rest on sing-box. Clash start failure falls back to sing-box.
-      let clash_bin = clash_bin_mobile();
-      let (mut clash_entries, mut active_entries): (Vec<_>, Vec<_>) = match &clash_bin {
-        Some(_) => entries
-          .into_iter()
-          .partition(|(_, node)| node.clash_proxy.is_some()),
-        None => (Vec::new(), entries),
-      };
-      let mut clash_child: Option<ClashChild> = None;
-      let mut clash_ports: Vec<u16> = Vec::new();
-      if let (Some(bin), false) = (&clash_bin, clash_entries.is_empty()) {
-        let ports_res = allocate_ports(clash_entries.len() + 1);
-        match ports_res {
-          Ok(ports) => {
-            let nodes: Vec<_> = clash_entries.iter().map(|(_, n)| n).collect();
-            match start_clash_mobile(
-              bin,
-              &nodes,
-              &ports[1..],
-              ports[0],
-              enable_ipv6,
-              allow_skip,
-            ) {
-              Ok(child) => {
-                clash_child = Some(child);
-                clash_ports = ports[1..].to_vec();
-              }
-              Err(err) => {
-                eprintln!("[clash-core-mobile] start failed, falling back to sing-box: {err}");
-                active_entries.extend(clash_entries.drain(..));
-              }
-            }
-          }
-          Err(err) => {
-            eprintln!("[clash-core-mobile] port alloc failed, falling back: {err}");
-            active_entries.extend(clash_entries.drain(..));
-          }
-        }
-      }
-      if !active_entries.is_empty() || relay_spec.is_some() {
-        engine_api()?;
-      }
-      let mut next_skipped: HashMap<(String, String), String> = HashMap::new();
-      if !active_entries.is_empty() {
-        let node_refs: Vec<_> = active_entries.iter().map(|(_, node)| node).collect();
-        if check_nodes_subset_mobile(&node_refs, enable_ipv6).is_err() {
-          let (valid_idx, invalid_idx) = partition_valid_nodes_mobile(&node_refs, enable_ipv6);
-          for (idx, reason) in &invalid_idx {
-            let (pid, n) = &active_entries[*idx];
-            eprintln!(
-              "[sing-box-mobile] skipped invalid node {} ({}): {}",
-              n.name, n.protocol, reason
-            );
-            next_skipped.insert((pid.clone(), n.id.clone()), reason.clone());
-          }
-          active_entries = valid_idx
-            .into_iter()
-            .map(|i| active_entries[i].clone())
-            .collect();
-          if let Ok(mut guard) = MOBILE_POOL_SKIPPED_NODES.lock() {
-            *guard = Some(next_skipped.clone());
-          }
-          if active_entries.is_empty() && clash_entries.is_empty() && relay_spec.is_none() {
-            let first_reason = invalid_idx
-              .first()
-              .map(|(_, r)| r.as_str())
-              .unwrap_or("节点配置无效");
-            return Err(format!("订阅节点均未通过移动端 sing-box 校验: {first_reason}"));
-          }
-        }
-      }
-      if let Ok(mut guard) = MOBILE_POOL_SKIPPED_NODES.lock() {
-        *guard = Some(next_skipped);
-      }
-      let total_ports = active_entries.len()
-        + if relay_spec.is_some() { 1 } else { 0 }
-        + chained_specs.len();
+      engine_api()?;
+      let total_ports = 1 + chained_specs.len();
       let mut last_err = None;
       let mut started = None;
       for _ in 0..3 {
         let ports = allocate_ports(total_ports)?;
-        let pool_ports = ports[..active_entries.len()].to_vec();
-        let mut cursor = active_entries.len();
-        let relay_port = if relay_spec.is_some() {
-          let p = ports[cursor];
-          cursor += 1;
-          Some(p)
-        } else {
-          None
-        };
-        let chain_ports = ports[cursor..].to_vec();
-        let nodes: Vec<_> = active_entries.iter().map(|(_, node)| node).collect();
+        let relay_port = ports[0];
+        let chain_ports = ports[1..].to_vec();
         let chained_entries: Vec<(u16, &ChainedAccountSpec)> = chain_ports
           .iter()
           .zip(chained_specs.iter())
           .map(|(p, s)| (*p, s))
           .collect();
-        match Engine::start(
-          &pool_ports,
-          &nodes,
+        let cfg = build_singbox_config_full(
           relay_spec.as_ref(),
-          relay_port,
+          Some(relay_port),
           &chained_entries,
+          None,
           enable_ipv6,
-        ) {
+        );
+        match Engine::start_config(cfg) {
           Ok(engine) => {
-            started = Some((pool_ports, relay_port, chain_ports, engine));
+            started = Some((relay_port, chain_ports, engine));
             break;
           }
           Err(err) => {
@@ -620,44 +277,20 @@ pub async fn sync_runtime(
           }
         }
       }
-      let (pool_ports, relay_port, chain_ports, engine) = if active_entries.is_empty()
-        && relay_spec.is_none()
-        && chained_specs.is_empty()
-      {
-        (Vec::new(), None, Vec::new(), None)
-      } else {
-        match started {
-          Some((pp, rp, cp, eng)) => (pp, rp, cp, Some(eng)),
-          None => {
-            return Err(last_err.unwrap_or_else(|| "启动移动端 sing-box 失败".to_string()))
-          }
+      let (relay_port, chain_ports, engine) = match started {
+        Some((rp, cp, eng)) => (rp, cp, Some(eng)),
+        None => {
+          return Err(last_err.unwrap_or_else(|| "启动移动端 sing-box 失败".to_string()))
         }
       };
-      let mut pools = HashMap::<String, Vec<PoolLocalNode>>::new();
-      for ((pool_id, node), port) in clash_entries.into_iter().zip(clash_ports) {
-        pools.entry(pool_id).or_default().push(PoolLocalNode {
-          node_id: node.id,
-          name: node.name,
-          url: loopback_url(port),
-        });
-      }
-      for ((pool_id, node), port) in active_entries.into_iter().zip(pool_ports) {
-        pools.entry(pool_id).or_default().push(PoolLocalNode {
-          node_id: node.id,
-          name: node.name,
-          url: loopback_url(port),
-        });
-      }
-      let relay_url = relay_port.map(loopback_url);
+      let relay_url = Some(loopback_url(relay_port));
       let mut chained = HashMap::<String, Url>::new();
       for (spec, port) in chained_specs.into_iter().zip(chain_ports) {
         chained.insert(spec.account_uuid, loopback_url(port));
       }
       Ok(Runtime {
         _engine: engine,
-        _clash_child: clash_child,
         signature,
-        pools,
         chained,
         relay_url,
       })
@@ -692,205 +325,6 @@ pub async fn sync_runtime(
   })?
 }
 
-pub async fn test_subscription_nodes_temp(
-  app: &AppHandle,
-  nodes: &[SubscriptionNode],
-  bypass_tun: bool,
-  allow_skip_cert_verify: bool,
-  enable_ipv6: bool,
-  target_url: Option<&str>,
-) -> Result<Vec<NodeProbe>, String> {
-  // Clash-origin nodes: test through the Clash core (verbatim proxies).
-  if let Some(bin) = clash_bin_mobile() {
-    let (clash_nodes, rest): (Vec<SubscriptionNode>, Vec<SubscriptionNode>) = nodes
-      .iter()
-      .cloned()
-      .partition(|n| n.enabled && n.clash_proxy.is_some());
-    if !clash_nodes.is_empty() {
-      match test_clash_nodes_mobile(
-        bin,
-        clash_nodes.clone(),
-        allow_skip_cert_verify,
-        enable_ipv6,
-        target_url.map(ToString::to_string),
-      )
-      .await
-      {
-        Ok(mut results) => {
-          if !rest.is_empty() {
-            let mut rest_results = test_subscription_nodes_singbox(
-              app,
-              &rest,
-              bypass_tun,
-              allow_skip_cert_verify,
-              enable_ipv6,
-              target_url,
-            )
-            .await?;
-            results.append(&mut rest_results);
-          }
-          return Ok(results);
-        }
-        Err(err) => {
-          eprintln!("[clash-core-mobile] test failed, falling back to sing-box: {err}");
-        }
-      }
-    }
-  }
-  test_subscription_nodes_singbox(
-    app,
-    nodes,
-    bypass_tun,
-    allow_skip_cert_verify,
-    enable_ipv6,
-    target_url,
-  )
-  .await
-}
-
-async fn test_clash_nodes_mobile(
-  bin: std::path::PathBuf,
-  nodes: Vec<SubscriptionNode>,
-  allow_skip_cert_verify: bool,
-  enable_ipv6: bool,
-  target_url: Option<String>,
-) -> Result<Vec<NodeProbe>, String> {
-  let (child, endpoints) = tokio::task::spawn_blocking(move || {
-    let ports = allocate_ports(nodes.len() + 1)?;
-    let refs: Vec<_> = nodes.iter().collect();
-    let child = start_clash_mobile(
-      &bin,
-      &refs,
-      &ports[1..],
-      ports[0],
-      enable_ipv6,
-      allow_skip_cert_verify,
-    )?;
-    let endpoints: Vec<_> = nodes.into_iter().zip(ports[1..].iter().copied()).collect();
-    Ok::<_, String>((child, endpoints))
-  })
-  .await
-  .map_err(|e| format!("Clash 内核测速任务失败: {e}"))??;
-  let results = stream::iter(endpoints)
-    .map(|(node, port)| {
-      let target_ref = target_url.clone();
-      async move {
-        let outcome = crate::platform::test_proxy_node_for_target(
-          loopback_url(port).as_str(),
-          target_ref.as_deref(),
-        )
-        .await
-        .and_then(|result| {
-          if result.ok {
-            Ok((result.latency_ms, format!("{} · Clash 内核", result.message)))
-          } else {
-            Err(result.message)
-          }
-        });
-        (node.id, node.name, outcome)
-      }
-    })
-    .buffer_unordered(6)
-    .collect::<Vec<_>>()
-    .await;
-  drop(child);
-  Ok(results)
-}
-
-async fn test_subscription_nodes_singbox(
-  _app: &AppHandle,
-  nodes: &[SubscriptionNode],
-  _bypass_tun: bool,
-  allow_skip_cert_verify: bool,
-  enable_ipv6: bool,
-  target_url: Option<&str>,
-) -> Result<Vec<NodeProbe>, String> {
-  static PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-  let _guard = PROBE_LOCK.lock().await;
-  super::set_allow_skip_cert_verify(allow_skip_cert_verify);
-  let nodes: Vec<_> = nodes
-    .iter()
-    .filter(|node| node.enabled)
-    .map(standalone_node)
-    .collect();
-  #[cfg(target_os = "ios")]
-  const MOBILE_TEST_BATCH_SIZE: usize = 12;
-  #[cfg(not(target_os = "ios"))]
-  const MOBILE_TEST_BATCH_SIZE: usize = 20;
-  #[cfg(target_os = "ios")]
-  const MOBILE_TEST_CONCURRENCY: usize = 4;
-  #[cfg(not(target_os = "ios"))]
-  const MOBILE_TEST_CONCURRENCY: usize = 6;
-  let mut results = Vec::new();
-  for batch in nodes.chunks(MOBILE_TEST_BATCH_SIZE) {
-    let batch = batch.to_vec();
-    let (engine_opt, endpoints, invalid_probes) = tokio::task::spawn_blocking(move || {
-      let node_refs: Vec<_> = batch.iter().collect();
-      let mut invalid_probes: Vec<NodeProbe> = Vec::new();
-      let valid_batch: Vec<SubscriptionNode> =
-        if check_nodes_subset_mobile(&node_refs, enable_ipv6).is_ok() {
-          batch
-        } else {
-          let (valid_idx, invalid_idx) = partition_valid_nodes_mobile(&node_refs, enable_ipv6);
-          for (idx, reason) in invalid_idx {
-            let n = &batch[idx];
-            invalid_probes.push((
-              n.id.clone(),
-              n.name.clone(),
-              Err(format!("节点配置无效: {reason}")),
-            ));
-          }
-          valid_idx.into_iter().map(|i| batch[i].clone()).collect()
-        };
-      if valid_batch.is_empty() {
-        return Ok::<_, String>((None, Vec::new(), invalid_probes));
-      }
-      let ports = allocate_ports(valid_batch.len())?;
-      let valid_refs: Vec<_> = valid_batch.iter().collect();
-      let engine = Engine::start(&ports, &valid_refs, None, None, &[], enable_ipv6)?;
-      let endpoints: Vec<_> = valid_batch.into_iter().zip(ports).collect();
-      Ok::<_, String>((Some(engine), endpoints, invalid_probes))
-    })
-    .await
-    .map_err(|error| format!("订阅节点测速任务失败: {error}"))??;
-    results.extend(invalid_probes);
-    if !endpoints.is_empty() {
-      let target_owned = target_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-      results.extend(
-        stream::iter(endpoints)
-          .map(|(node, port)| {
-            let target_ref = target_owned.clone();
-            async move {
-              let outcome = crate::platform::test_proxy_node_for_target(
-                loopback_url(port).as_str(),
-                target_ref.as_deref(),
-              )
-              .await
-              .and_then(|result| {
-                if result.ok {
-                  Ok((result.latency_ms, result.message))
-                } else {
-                  Err(result.message)
-                }
-              });
-              (node.id, node.name, outcome)
-            }
-          })
-          .buffer_unordered(MOBILE_TEST_CONCURRENCY)
-          .collect::<Vec<_>>()
-          .await,
-      );
-    }
-    if let Some(engine) = engine_opt {
-      let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
-    }
-  }
-  Ok(results)
-}
-
 pub async fn probe_chained_proxy_temp(
   _app: &AppHandle,
   relay_spec: &RelayOutboundSpec,
@@ -912,7 +346,6 @@ pub async fn probe_chained_proxy_temp(
     };
     let chained = [(port, &chain_spec)];
     let cfg = build_singbox_config_full(
-      &[],
       Some(&relay_cloned),
       None,
       &chained,
@@ -935,36 +368,4 @@ pub async fn probe_chained_proxy_temp(
   let result = res?;
   let route_tag = format!("中转({}) → 落地代理", relay_spec.label);
   Ok(apply_probe_route_info(result, &route_tag, exit_info))
-}
-
-pub async fn probe_subscription_node_temp(
-  _app: &AppHandle,
-  node: &SubscriptionNode,
-  entry_url: &str,
-  _bypass_tun: bool,
-  enable_ipv6: bool,
-  route_tag: &str,
-) -> Result<crate::platform::ProxyTestResult, String> {
-  let node_owned = standalone_node(node);
-  let (port, engine) = tokio::task::spawn_blocking(move || {
-    engine_api()?;
-    let port = *allocate_ports(1)?
-      .first()
-      .ok_or_else(|| "分配本地测速端口失败".to_string())?;
-    let cfg = build_singbox_config_full(&[(port, &node_owned, false)], None, None, &[], None, enable_ipv6);
-    let engine = Engine::start_config(cfg)?;
-    Ok::<_, String>((port, engine))
-  })
-  .await
-  .map_err(|e| format!("节点测速任务失败: {e}"))??;
-
-  let local_proxy = loopback_url(port).to_string();
-  let (res, exit_info) = tokio::join!(
-    crate::platform::test_account_proxy(entry_url, &local_proxy),
-    crate::platform::probe_proxy_exit_ip(&local_proxy)
-  );
-  let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
-
-  let result = res?;
-  Ok(apply_probe_route_info(result, route_tag, exit_info))
 }
