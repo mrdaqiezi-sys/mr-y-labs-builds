@@ -995,7 +995,7 @@ fn verify_windows_installer_signature(installer: &std::path::Path) -> Result<(),
       "-ExecutionPolicy",
       "Bypass",
       "-Command",
-      "$s = Get-AuthenticodeSignature -LiteralPath $env:MAAM_UPDATE_INSTALLER;        Write-Output ("{0}|{1}" -f $s.Status, $s.SignerCertificate.Thumbprint)",
+      "$s = Get-AuthenticodeSignature -LiteralPath $env:MAAM_UPDATE_INSTALLER;        Write-Output ('{0}|{1}' -f $s.Status, $s.SignerCertificate.Thumbprint)",
     ])
     .env("MAAM_UPDATE_INSTALLER", installer)
     .creation_flags(CREATE_NO_WINDOW)
