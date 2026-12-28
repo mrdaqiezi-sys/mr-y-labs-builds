@@ -17550,3 +17550,19 @@ html,body,#app{background:var(--app-bg-solid)}
    Windows/安卓/iOS 不受影响。 */
 :root[data-platform="macos"] .wx-desktop > .inline-modal.dp-overlay .modal-card.dispatch-full .dp-head{
   padding-left:68px;box-sizing:border-box}
+
+/* #97 透明度恢复之前：弹窗改回不透明实底（浅色 #fff / 深色 #182030，
+   与玻璃化之前的 .modal-card 一致）。此前 Win/Android 关 backdrop blur
+   保性能，但弹窗底仍是半透明玻璃色，底下账号文字直接透出来看不清；
+   调度台全屏卡同理。实底后不再依赖毛玻璃。 */
+.wx-desktop > .inline-modal .modal-card,
+.wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card{
+  background:#ffffff;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none}
+:root[data-theme="dark"] .wx-desktop > .inline-modal .modal-card,
+:root[data-theme="dark"] .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card{
+  background:#182030}
+/* 头像破图兜底：加载失败前不露破图图标/alt，失败后由 JS 换首字 */
+.wx-avatar-img,.avatar-photo,.cue-stage-avatar-img,.cue-direct-avatar,.wx-gg-avatar-img{
+  color:transparent;font-size:0}

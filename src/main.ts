@@ -4831,7 +4831,7 @@ function renderGroupAvatarGrid(
       const meta = resolveMemberMeta(state, m);
       const avUrl = resolveAccountAvatarUrl(meta.acc);
       if (avUrl) {
-        return `<span class="wx-gg-cell"><img src="${escapeHtml(avUrl)}" alt="" /></span>`;
+        return `<span class="wx-gg-cell"><img src="${escapeHtml(avUrl)}" alt="" class="wx-gg-avatar-img" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(Array.from((meta.alias || "A").trim())[0] || "A")}" /></span>`;
       }
       const ch = Array.from((meta.alias || "A").trim())[0] || "A";
       const pid = m.providerId;
@@ -6861,7 +6861,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
           ${(() => {
             const av = resolveAccountAvatarUrl(acc);
             return `<div class="wx-chat-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
-            ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
+            ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
             <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>`;
@@ -7090,7 +7090,7 @@ function renderDesktopContactsTab(
                                 ${(() => {
                                   const av = resolveAccountAvatarUrl(acc);
                                   return `<div class="wx-contact-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
-                                  ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
+                                  ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
                                   ${renderPresencePip(presence)}
                                 </div>`;
                                 })()}
@@ -7516,7 +7516,7 @@ function renderDesktopDetailDrawer(
                     ${(() => {
                       const av = resolveAccountAvatarUrl(accRec);
                       return `<span class="wx-drawer-grid-avatar ${av ? "has-photo" : ""}">
-                      ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(ch.toUpperCase())}" />` : `<span>${escapeHtml(ch.toUpperCase())}</span>`}
+                      ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(ch.toUpperCase())}" />` : `<span>${escapeHtml(ch.toUpperCase())}</span>`}
                       ${mPresence ? renderPresencePip(mPresence) : ""}
                     </span>`;
                     })()}
@@ -8615,9 +8615,19 @@ function processMuseCutoutAvatarAsync(rawUrl: string): void {
   img.src = rawUrl;
 }
 
+// 头像加载失败过的 URL 记下来，本次运行不再重试，避免每次重渲染
+// 都闪破图图标（远程头像过期/防盗链 403 时尤其明显）。
+const failedAvatarUrls = new Set<string>();
 function resolveAccountAvatarUrl(
   acc?: { providerId?: string; avatarUrl?: string | null } | null
 ): string | undefined {
+  const rawAvatarUrl = acc?.avatarUrl?.trim();
+  if (rawAvatarUrl && !/^(data:image\/|https?:\/\/|\/logos\/)/.test(rawAvatarUrl)) {
+    return acc?.providerId === "dot" ? "/logos/dot.png" : undefined;
+  }
+  if (rawAvatarUrl && failedAvatarUrls.has(rawAvatarUrl)) {
+    return acc?.providerId === "dot" ? "/logos/dot.png" : undefined;
+  }
   if (acc?.avatarUrl) {
     if (
       acc.providerId === "muse" &&
@@ -8650,7 +8660,7 @@ function renderMemberAvatarNode(
   const cls = acc ? acc.providerId : "custom";
   const initial = Array.from((acc?.alias || fallbackName).trim())[0]?.toUpperCase() || "#";
   if (avUrl) {
-    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" data-avatar-fallback="${escapeHtml(initial)}" /></div>`;
+    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(initial)}" /></div>`;
   }
   return `<div class="avatar ${cls} ${escapeHtml(extraClass)}">${escapeHtml(initial)}</div>`;
 }
@@ -14598,7 +14608,7 @@ function renderAccountRowHtml(
 
   const resolvedAvatarUrl = resolveAccountAvatarUrl(acc);
   const avatarNodeHtml = resolvedAvatarUrl
-    ? `<div class="avatar has-photo"><img src="${escapeHtml(resolvedAvatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`
+    ? `<div class="avatar has-photo"><img src="${escapeHtml(resolvedAvatarUrl)}" class="avatar-photo" alt="" draggable="false" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(avatarText)}" /></div>`
     : `<div class="${avatarClass}">${escapeHtml(avatarText)}</div>`;
 
   const showManualAliasHint =
@@ -14855,7 +14865,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
           ${(() => {
             const av = resolveAccountAvatarUrl(acc);
             return `<div class="wx-chat-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
-            ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
+            ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
             <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>`;
@@ -16307,7 +16317,7 @@ function renderNativeDirectStageCard(
   const effectiveProxy = acc.proxyUrl ?? "";
   const stageAvatarUrl = resolveAccountAvatarUrl(acc);
   const avatarHtml = stageAvatarUrl
-    ? `<img src="${escapeHtml(stageAvatarUrl)}" alt="" class="cue-stage-avatar-img" />`
+    ? `<img src="${escapeHtml(stageAvatarUrl)}" alt="" class="cue-stage-avatar-img" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />`
     : `<div class="stage-logo-tile">${renderProviderLogo(provider)}</div>`;
 
   const authBadge = isAuthed
@@ -16365,7 +16375,7 @@ function renderNativeDirectStageCard(
   if (isAuthed) {
     const headerAvatarUrl = resolveAccountAvatarUrl(acc);
     const headerAvatar = headerAvatarUrl
-      ? `<img src="${escapeHtml(headerAvatarUrl)}" alt="" class="cue-direct-avatar" />`
+      ? `<img src="${escapeHtml(headerAvatarUrl)}" alt="" class="cue-direct-avatar" referrerpolicy="no-referrer" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />`
       : `<div class="cue-direct-logo">${renderProviderLogo(provider)}</div>`;
     const cueQuotaLabel = acc.quotaDetail
       ? [
@@ -32236,12 +32246,16 @@ async function bootstrap(): Promise<void> {
       if (!(target instanceof HTMLImageElement)) return;
       if (
         !target.classList.contains("wx-avatar-img") &&
-        !target.classList.contains("avatar-photo")
+        !target.classList.contains("avatar-photo") &&
+        !target.classList.contains("cue-stage-avatar-img") &&
+        !target.classList.contains("cue-direct-avatar") &&
+        !target.classList.contains("wx-gg-avatar-img")
       ) {
         return;
       }
       const src = target.getAttribute("src") || "";
       if (src.startsWith("/logos/")) return;
+      if (src) failedAvatarUrls.add(src);
       const fallbackText = (target.dataset.avatarFallback || "#").trim() || "#";
       const parent = target.parentElement;
       if (!parent) return;
@@ -32249,6 +32263,7 @@ async function bootstrap(): Promise<void> {
         parent.classList.remove("has-photo");
         parent.textContent = fallbackText;
       } else {
+        parent.classList.remove("has-photo");
         const span = document.createElement("span");
         span.textContent = fallbackText;
         target.replaceWith(span);

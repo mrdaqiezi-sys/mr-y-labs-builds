@@ -15,6 +15,7 @@ interface BTask {
   id: string; title: string; description: string; workerId: string | null;
   status: string; progress: number; result: string; priority: string;
   parentId: string | null; createdAt: number; updatedAt: number;
+  acceptSignature?: string; acceptSignedAt?: number; // 姚总任务卡签字验收留痕
 }
 interface Approval {
   id: string; applicant: string; title: string; status: string;
@@ -53,6 +54,7 @@ let searchFocus = false;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let notice = ""; // slip / brief / errors shown in the notice box
 let signingApprovalId = ""; // 正在签字批准的审批单 id（画布在审批区内展开）
+let signingTaskId = ""; // 正在签字验收的任务卡 id（画布在任务卡内展开）
 let importText = "";
 let exportText = "";
 let smartText = "";
@@ -240,10 +242,21 @@ export function renderDispatchBackendPanel(): string {
         ${canDispatch ? `<button class="mini-btn" data-dp-dispatch="${escapeHtml(task.id)}" type="button">${tHtml("派发")}</button>` : ""}
         ${["queued", "running", "blocked", "review"].includes(task.status) ? `<button class="mini-btn" data-dp-stop="${escapeHtml(task.id)}" type="button">${tHtml("停止")}</button>` : ""}
         ${task.status === "stopped" ? `<button class="mini-btn" data-dp-resume="${escapeHtml(task.id)}" type="button">${tHtml("恢复待派发")}</button>` : ""}
-        ${task.status === "review" ? `<button class="mini-btn" data-dp-accept="${escapeHtml(task.id)}" type="button">${tHtml("验收通过")}</button><button class="mini-btn danger" data-dp-rework="${escapeHtml(task.id)}" type="button">${tHtml("退回")}</button>` : ""}
+        ${task.status === "review" ? `<button class="mini-btn" data-dp-sign-task="${escapeHtml(task.id)}" type="button">${tHtml("签字验收")}</button><button class="mini-btn danger" data-dp-rework="${escapeHtml(task.id)}" type="button">${tHtml("退回")}</button>` : ""}
         ${task.status !== "done" ? `<button class="mini-btn" data-dp-push="${escapeHtml(task.id)}" type="button">${tHtml("推送催办")}</button>` : ""}
         <button class="mini-btn danger" data-dp-del="${escapeHtml(task.id)}" type="button">${tHtml("删除")}</button>
       </div>
+      ${task.acceptSignature ? `<div class="dp-card-row"><span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${escapeHtml(task.acceptSignature)}" style="height:32px;max-width:140px;object-fit:contain" /></span><span class="dp-card-meta">${tHtml("姚总已签字验收")} ${task.acceptSignedAt ? fmtTime(task.acceptSignedAt) : ""}</span></div>` : ""}
+      ${task.status === "review" && signingTaskId === task.id ? `
+      <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
+        <div class="modal-hint">${tHtml("姚总签字验收：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字验收」；未签字不能验收通过。退回不需签字。")}</div>
+        <canvas class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:140px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
+        <div class="dp-card-actions" style="margin-top:8px">
+          <button class="btn primary" data-dp-sign-task-confirm="${escapeHtml(task.id)}" type="button">${tHtml("确认签字验收")}</button>
+          <button class="btn dp-sign-clear" type="button">${tHtml("清除重签")}</button>
+          <button class="btn dp-sign-task-cancel" type="button">${tHtml("取消")}</button>
+        </div>
+      </div>` : ""}
       ${task.status !== "done" ? `<div class="dp-card-row">
         <input class="modal-input dp-inline" data-dp-note="${escapeHtml(task.id)}" maxlength="500" placeholder="${tHtml("回填结果 / 评论…")}" />
         <button class="mini-btn" data-dp-report="${escapeHtml(task.id)}" type="button">${tHtml("回填待验收")}</button>
@@ -434,10 +447,10 @@ export function renderDispatchBackendPanel(): string {
         ${a.status === "pending_decision" && signingApprovalId === a.id ? `
         <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
           <div class="modal-hint">${tHtml("姚总签字批准：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字批准」；未签字不能批准。驳回/退回修改不需签字。")}</div>
-          <canvas id="dp-sign-pad" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
+          <canvas id="dp-sign-pad" class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
           <div class="dp-card-actions" style="margin-top:8px">
             <button class="btn primary" data-dp-sign-confirm="${escapeHtml(a.id)}" type="button">${tHtml("确认签字批准")}</button>
-            <button class="btn" id="dp-sign-clear" type="button">${tHtml("清除重签")}</button>
+            <button class="btn dp-sign-clear" id="dp-sign-clear" type="button">${tHtml("清除重签")}</button>
             <button class="btn" id="dp-sign-cancel" type="button">${tHtml("取消")}</button>
           </div>
         </div>` : ""}`).join("") : `<div class="modal-hint">${tHtml("暂无审批单")}</div>`}
@@ -481,6 +494,7 @@ function exportBoardJson(b: Board): string {
         expectedOutput: meta.expected, project: meta.project, tags: meta.tags,
         priority: task.priority, status: task.status, progress: task.progress,
         result: task.result, workerId: task.workerId, parentId: task.parentId,
+        acceptSignature: task.acceptSignature ?? "", acceptSignedAt: task.acceptSignedAt ?? 0,
         createdAt: task.createdAt, updatedAt: task.updatedAt,
       };
     }),
@@ -712,8 +726,14 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
     btn.addEventListener("click", () => void run(() => patch(btn.dataset.dpStop ?? "", { status: "stopped" }))));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-resume]").forEach((btn) =>
     btn.addEventListener("click", () => void run(() => patch(btn.dataset.dpResume ?? "", { status: "queued" }))));
-  document.querySelectorAll<HTMLButtonElement>("[data-dp-accept]").forEach((btn) =>
-    btn.addEventListener("click", () => void run(() => patch(btn.dataset.dpAccept ?? "", { status: "done", progress: 100 }))));
+  // 签字验收：任务卡上展开画布，确认后走 dispatch_sign_accept_task，
+  // 后端强制仅姚总席位+待验收+有效手写签字，签字随任务留痕进已完成。
+  document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-task]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      signingTaskId = signingTaskId === btn.dataset.dpSignTask ? "" : (btn.dataset.dpSignTask ?? "");
+      signingApprovalId = "";
+      rerender();
+    }));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-rework]").forEach((btn) =>
     btn.addEventListener("click", () => void run(() => patch(btn.dataset.dpRework ?? "", { status: "running" }))));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-del]").forEach((btn) =>
@@ -786,9 +806,10 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
   document.querySelectorAll<HTMLButtonElement>("[data-dp-sign]").forEach((btn) =>
     btn.addEventListener("click", () => {
       signingApprovalId = signingApprovalId === btn.dataset.dpSign ? "" : (btn.dataset.dpSign ?? "");
+      signingTaskId = "";
       rerender();
     }));
-  const signPad = document.querySelector<HTMLCanvasElement>("#dp-sign-pad");
+  const signPad = document.querySelector<HTMLCanvasElement>(".dp-sign-canvas");
   let signDrawn = false;
   if (signPad) {
     const ctx = signPad.getContext("2d");
@@ -817,12 +838,23 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
       signPad.addEventListener("pointercancel", stopDraw);
     }
   }
-  document.querySelector("#dp-sign-clear")?.addEventListener("click", () => {
+  document.querySelector(".dp-sign-clear")?.addEventListener("click", () => {
     const ctx = signPad?.getContext("2d");
     if (signPad && ctx) { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height); }
     signDrawn = false;
   });
   document.querySelector("#dp-sign-cancel")?.addEventListener("click", () => { signingApprovalId = ""; rerender(); });
+  document.querySelector(".dp-sign-task-cancel")?.addEventListener("click", () => { signingTaskId = ""; rerender(); });
+  document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-task-confirm]").forEach((btn) =>
+    btn.addEventListener("click", () => void run(async () => {
+      if (!signPad || !signDrawn) { notice = t("请先手写签字，再确认验收"); return; }
+      const signature = signPad.toDataURL("image/png");
+      signingTaskId = "";
+      await invoke("dispatch_sign_accept_task", {
+        actor: "boss", id: btn.dataset.dpSignTaskConfirm, signature,
+      });
+      notice = t("已签字验收，签字已留痕，任务进已完成");
+    })));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-confirm]").forEach((btn) =>
     btn.addEventListener("click", () => void run(async () => {
       if (!signPad || !signDrawn) { notice = t("请先手写签字，再确认批准"); return; }

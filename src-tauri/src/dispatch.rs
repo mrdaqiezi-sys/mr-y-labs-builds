@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
 pub const BOSS_WORKER_ID: &str = "boss";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const MAX_ATTACHMENT_BYTES: i64 = 10 * 1024 * 1024;
 const ATTACHMENT_EXTS: &[&str] = &[
   "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "zip", "docx", "xlsx",
@@ -61,6 +61,11 @@ pub struct Task {
   pub result: String,
   pub priority: String,
   pub parent_id: Option<String>,
+  /// 姚总签字验收留痕（任务卡签字，待验收→已完成必填）。
+  #[serde(default)]
+  pub accept_signature: String,
+  #[serde(default)]
+  pub accept_signed_at: i64,
   pub created_at: i64,
   pub updated_at: i64,
 }
@@ -261,6 +266,22 @@ impl DispatchStore {
         conn.execute_batch(ddl).map_err(|e| e.to_string())?;
       }
     }
+    // v4: 任务卡签字验收 — accept_signature/accept_signed_at on tasks.
+    for (col, ddl) in [
+      ("accept_signature", "ALTER TABLE dispatch_tasks ADD COLUMN accept_signature TEXT NOT NULL DEFAULT '';"),
+      ("accept_signed_at", "ALTER TABLE dispatch_tasks ADD COLUMN accept_signed_at INTEGER NOT NULL DEFAULT 0;"),
+    ] {
+      let has: bool = conn
+        .prepare("PRAGMA table_info(dispatch_tasks)")
+        .and_then(|mut st| {
+          let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+          Ok(rows.filter_map(Result::ok).any(|c| c == col))
+        })
+        .unwrap_or(false);
+      if !has {
+        conn.execute_batch(ddl).map_err(|e| e.to_string())?;
+      }
+    }
     if version < SCHEMA_VERSION {
       conn
         .execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))
@@ -362,7 +383,8 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
   Ok(Task {
     id: r.get(0)?, title: r.get(1)?, description: r.get(2)?, worker_id: r.get(3)?,
     status: r.get(4)?, progress: r.get(5)?, result: r.get(6)?, priority: r.get(7)?,
-    parent_id: r.get(8)?, created_at: r.get(9)?, updated_at: r.get(10)?,
+    parent_id: r.get(8)?, accept_signature: r.get(9)?, accept_signed_at: r.get(10)?,
+    created_at: r.get(11)?, updated_at: r.get(12)?,
   })
 }
 fn strs(v: &str) -> Vec<String> {
@@ -400,7 +422,7 @@ fn notif_row(r: &rusqlite::Row) -> rusqlite::Result<Notification> {
 }
 
 const WORKER_COLS: &str = "id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at";
-const TASK_COLS: &str = "id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at";
+const TASK_COLS: &str = "id,title,description,worker_id,status,progress,result,priority,parent_id,accept_signature,accept_signed_at,created_at,updated_at";
 const APPROVAL_COLS: &str = "id,applicant,title,background,options_json,recommendation,status,cc_json,comments_json,decided_by,decision_note,signature,signed_at,created_at,updated_at";
 const REPORT_COLS: &str = "id,worker_id,date,arrangement,progress,completion,blockers,created_at,updated_at";
 const NOTIF_COLS: &str = "id,kind,ref_id,title,body,recipients_json,cc_json,comments_json,attachment_json,status,read_by_json,created_at,updated_at";
@@ -719,6 +741,9 @@ pub fn dispatch_update_task(
   let conn = store.conn.lock().map_err(|_| "调度台锁异常".to_string())?;
   let mut task = get_task(&conn, &id)?;
   if let Some(s) = &patch.status {
+    if s == "done" && task.status != "done" {
+      return Err("验收通过须姚总在任务卡手写签字：请点「签字验收」签字后再确认".into());
+    }
     if !valid_transition(&task.status, s) {
       return Err(format!("状态流转不允许: {} -> {}", task.status, s));
     }
@@ -835,6 +860,39 @@ pub fn dispatch_report_result(
     )
     .map_err(|e| e.to_string())?;
   DispatchStore::event(&conn, &actor, "report_result", "task", &id, if complete { "review" } else { "progress" });
+  get_task(&conn, &id)
+}
+
+/// 任务卡签字验收：仅姚总席位、仅待验收任务，须手写签字；
+/// 签字随任务留痕（accept_signature/accept_signed_at），然后进已完成。
+#[tauri::command]
+pub fn dispatch_sign_accept_task(
+  webview: tauri::Webview,
+  store: State<'_, std::sync::Arc<DispatchStore>>,
+  actor: String,
+  id: String,
+  signature: Option<String>,
+) -> Result<Task, String> {
+  guard(&webview)?;
+  store.ready()?;
+  let conn = store.conn.lock().map_err(|_| "调度台锁异常".to_string())?;
+  let task = get_task(&conn, &id)?;
+  match get_worker(&conn, &actor) {
+    Ok(w) if w.role == "boss" && w.id == BOSS_WORKER_ID => {}
+    _ => return Err("仅姚总席位可签字验收".into()),
+  }
+  if task.status != "review" {
+    return Err(format!("任务状态 {} 不能签字验收（仅待验收）", task.status));
+  }
+  let sig = validate_signature(signature.as_deref(), "allowed")?;
+  let now = now_ms();
+  conn
+    .execute(
+      "UPDATE dispatch_tasks SET status='done',progress=100,accept_signature=?2,accept_signed_at=?3,updated_at=?3 WHERE id=?1",
+      params![id, sig, now],
+    )
+    .map_err(|e| e.to_string())?;
+  DispatchStore::event(&conn, &actor, "sign_accept_task", "task", &id, "姚总已签字验收");
   get_task(&conn, &id)
 }
 
@@ -1580,6 +1638,7 @@ mod tests {
       id: "t1".into(), title: "x".into(), description: "".into(),
       worker_id: worker_id.map(str::to_string), status: status.into(), progress: 0,
       result: "".into(), priority: "normal".into(), parent_id: None,
+      accept_signature: "".into(), accept_signed_at: 0,
       created_at: 0, updated_at: 0,
     }
   }
@@ -1643,6 +1702,29 @@ mod tests {
     // 超限拒绝。
     let big = format!("data:image/png;base64,{}", "A".repeat(600 * 1024));
     assert!(validate_signature(Some(&big), "allowed").is_err());
+  }
+
+  #[test]
+  fn sign_accept_columns_roundtrip() {
+    // 任务卡签字验收留痕列：默认空，写入后读回一致（旧库靠 v4 迁移加列）。
+    let store = DispatchStore::open_memory();
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+      "INSERT INTO dispatch_tasks(id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at) VALUES('t-sign','x','',NULL,'review',90,'','normal',NULL,1,1)",
+      [],
+    ).unwrap();
+    let t = get_task(&conn, "t-sign").unwrap();
+    assert_eq!(t.accept_signature, "");
+    assert_eq!(t.accept_signed_at, 0);
+    let sig = format!("data:image/png;base64,{}", "A".repeat(400));
+    conn.execute(
+      "UPDATE dispatch_tasks SET status='done',progress=100,accept_signature=?2,accept_signed_at=123 WHERE id=?1",
+      params!["t-sign", sig],
+    ).unwrap();
+    let t = get_task(&conn, "t-sign").unwrap();
+    assert_eq!(t.status, "done");
+    assert_eq!(t.accept_signature, sig);
+    assert_eq!(t.accept_signed_at, 123);
   }
 
   #[test]
