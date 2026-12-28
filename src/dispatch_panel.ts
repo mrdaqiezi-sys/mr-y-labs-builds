@@ -259,7 +259,7 @@ export function renderDispatchBackendPanel(): string {
       ${task.status === "review" && signingTaskId === task.id ? `
       <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
         <div class="modal-hint">${tHtml("姚总签字验收：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字验收」；未签字不能验收通过。退回不需签字。")}</div>
-        <canvas class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:140px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
+        <canvas class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair"></canvas>
         <div class="dp-card-actions" style="margin-top:8px">
           <button class="btn primary" data-dp-sign-task-confirm="${escapeHtml(task.id)}" type="button">${tHtml("确认签字验收")}</button>
           <button class="btn dp-sign-clear" type="button">${tHtml("清除重签")}</button>
@@ -456,7 +456,7 @@ export function renderDispatchBackendPanel(): string {
         ${a.status === "pending_decision" && signingApprovalId === a.id ? `
         <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
           <div class="modal-hint">${tHtml("姚总签字批准：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字批准」；未签字不能批准。驳回/退回修改不需签字。")}</div>
-          <canvas id="dp-sign-pad" class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;cursor:crosshair"></canvas>
+          <canvas id="dp-sign-pad" class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair"></canvas>
           <div class="dp-card-actions" style="margin-top:8px">
             <button class="btn primary" data-dp-sign-confirm="${escapeHtml(a.id)}" type="button">${tHtml("确认签字批准")}</button>
             <button class="btn dp-sign-clear" id="dp-sign-clear" type="button">${tHtml("清除重签")}</button>
@@ -823,33 +823,80 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
   if (signPad) {
     const ctx = signPad.getContext("2d");
     if (ctx) {
-      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height);
-      ctx.strokeStyle = "#111827"; ctx.lineWidth = 3; ctx.lineCap = "round"; ctx.lineJoin = "round";
-      let drawing = false; let last: { x: number; y: number } | null = null;
-      const pos = (ev: PointerEvent) => {
-        const r = signPad.getBoundingClientRect();
-        return { x: (ev.clientX - r.left) * (signPad.width / r.width), y: (ev.clientY - r.top) * (signPad.height / r.height) };
+      // 按实际显示尺寸×DPR 建画布，避免 640×200 固定画布被拉伸导致笔迹变形/发虚；
+      // 之后所有绘制用 CSS 像素坐标。
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect0 = signPad.getBoundingClientRect();
+      signPad.width = Math.max(1, Math.round(rect0.width * dpr));
+      signPad.height = Math.max(1, Math.round(rect0.height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, rect0.width, rect0.height);
+      ctx.strokeStyle = "#111827"; ctx.lineWidth = 2.6; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      let drawing = false;
+      let rect = rect0; // 落笔时缓存，move 中不再 getBoundingClientRect（防布局抖动卡顿）
+      let prev: { x: number; y: number } | null = null;
+      let prevMid: { x: number; y: number } | null = null;
+      const pos = (ev: PointerEvent) => ({ x: ev.clientX - rect.left, y: ev.clientY - rect.top });
+      // 签字期间锁死所有可滚动祖先，手指滑动只写字、不带屏滚动；抬笔恢复。
+      let locked: Array<{ el: HTMLElement; overflow: string }> = [];
+      const lockScroll = () => {
+        locked = [];
+        let el: HTMLElement | null = signPad.parentElement;
+        while (el) {
+          const st = getComputedStyle(el);
+          if (/(auto|scroll)/.test(st.overflowY + st.overflowX) && (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)) {
+            locked.push({ el, overflow: el.style.overflow });
+            el.style.overflow = "hidden";
+          }
+          el = el.parentElement;
+        }
+      };
+      const unlockScroll = () => { locked.forEach(({ el, overflow }) => { el.style.overflow = overflow; }); locked = []; };
+      const drawTo = (cur: { x: number; y: number }) => {
+        if (!prev || !prevMid) return;
+        // 中点二次曲线平滑：消掉逐点直线的折角，笔迹丝滑不断线。
+        const mid = { x: (prev.x + cur.x) / 2, y: (prev.y + cur.y) / 2 };
+        ctx.beginPath(); ctx.moveTo(prevMid.x, prevMid.y);
+        ctx.quadraticCurveTo(prev.x, prev.y, mid.x, mid.y); ctx.stroke();
+        prev = cur; prevMid = mid; signDrawn = true;
       };
       signPad.addEventListener("pointerdown", (ev) => {
-        ev.preventDefault(); drawing = true; last = pos(ev);
-        signPad.setPointerCapture(ev.pointerId);
-        ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(last.x + 0.1, last.y + 0.1); ctx.stroke();
+        ev.preventDefault();
+        rect = signPad.getBoundingClientRect();
+        drawing = true; prev = pos(ev); prevMid = prev;
+        try { signPad.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+        lockScroll();
+        ctx.beginPath(); ctx.arc(prev.x, prev.y, 1.3, 0, Math.PI * 2); ctx.fillStyle = "#111827"; ctx.fill();
         signDrawn = true;
       });
       signPad.addEventListener("pointermove", (ev) => {
-        if (!drawing || !last) return;
-        const cur = pos(ev);
-        ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(cur.x, cur.y); ctx.stroke();
-        last = cur; signDrawn = true;
+        if (!drawing) return;
+        ev.preventDefault();
+        // 合并触点：取浏览器攒下的全部中间点逐个画，快写也不丢点、不断线。
+        const pts = typeof ev.getCoalescedEvents === "function" && ev.getCoalescedEvents().length
+          ? ev.getCoalescedEvents() : [ev];
+        for (const p of pts) drawTo(pos(p));
       });
-      const stopDraw = () => { drawing = false; last = null; };
+      const stopDraw = () => {
+        if (drawing && prev && prevMid) { // 收尾补齐最后一小段
+          ctx.beginPath(); ctx.moveTo(prevMid.x, prevMid.y); ctx.lineTo(prev.x, prev.y); ctx.stroke();
+        }
+        drawing = false; prev = null; prevMid = null; unlockScroll();
+      };
       signPad.addEventListener("pointerup", stopDraw);
       signPad.addEventListener("pointercancel", stopDraw);
+      // 安卓 WebView 兜底：非 passive 拦截 touch 滚动手势，签字不带屏。
+      const blockTouch = (ev: TouchEvent) => { if (drawing) ev.preventDefault(); };
+      signPad.addEventListener("touchstart", (ev) => ev.preventDefault(), { passive: false });
+      signPad.addEventListener("touchmove", blockTouch, { passive: false });
     }
   }
   document.querySelector(".dp-sign-clear")?.addEventListener("click", () => {
     const ctx = signPad?.getContext("2d");
-    if (signPad && ctx) { ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height); }
+    if (signPad && ctx) {
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height); ctx.restore();
+    }
     signDrawn = false;
   });
   document.querySelector("#dp-sign-cancel")?.addEventListener("click", () => { signingApprovalId = ""; rerender(); });
