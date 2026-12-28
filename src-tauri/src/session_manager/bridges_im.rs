@@ -121,16 +121,7 @@ impl SessionManager {
           return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
         }
         let proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
-        let timezone = acc.timezone.clone().or_else(|| {
-          acc.proxy_pool_id.as_deref().and_then(|pid| {
-            locked
-              .store
-              .proxy_pools
-              .iter()
-              .find(|p| p.id == pid)
-              .and_then(|p| p.timezone.clone())
-          })
-        });
+        let timezone = acc.timezone.clone();
         let cue_prof = if key.provider_id.is_cue() {
           acc
             .active_cue_agent_uid

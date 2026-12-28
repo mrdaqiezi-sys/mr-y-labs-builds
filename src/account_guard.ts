@@ -1,6 +1,6 @@
 // 账号风控防护（防封号）：合法合规的自我限频与一致性检查。
 // 不绕过平台规则、不伪造指纹、不破解验证；只做：
-// 1) 代理一致性体检（同平台多号共用同一出口、无代理多号、动态轮换 IP、时区不一致）
+// 1) 代理一致性体检（同平台多号共用同一出口、无代理多号、）
 // 2) 发送频率限制（同账号最小间隔，群发逐个间隔）
 // 3) 异常信号识别（限流/验证码/需重新登录）→ 自动冷却 + 提醒用户手动处理
 // 三端（Windows / Mac / Android）共用同一前端逻辑，行为一致。
@@ -11,16 +11,7 @@ export interface GuardAccountLike {
   alias: string;
   authState?: string;
   proxyUrl?: string | null;
-  proxyPoolId?: string | null;
-  proxyPoolNodeId?: string | null;
   timezone?: string | null;
-}
-
-export interface GuardPoolLike {
-  id: string;
-  name: string;
-  timezone?: string | null;
-  dynamicRotating?: boolean;
 }
 
 export type GuardRiskLevel = "high" | "medium" | "low";
@@ -30,8 +21,6 @@ export interface GuardRisk {
   code:
     | "shared_proxy_same_provider"
     | "no_proxy_multi_account"
-    | "dynamic_rotating_ip"
-    | "timezone_mismatch"
     | "auth_abnormal";
   message: string;
   accountKeys: string[];
@@ -41,11 +30,8 @@ export function guardAccountKey(providerId: string, uuid: string): string {
   return `${providerId}:${uuid.toLowerCase()}`;
 }
 
-/** 代理出口标识：优先池+节点，其次直连 proxyUrl 的 host:port（不含凭据）。 */
+/** 代理出口标识：独立代理 proxyUrl 的 host:port（不含凭据）。 */
 export function proxyExitId(acc: GuardAccountLike): string | null {
-  if (acc.proxyPoolId) {
-    return `pool:${acc.proxyPoolId}:${acc.proxyPoolNodeId ?? "auto"}`;
-  }
   const raw = (acc.proxyUrl ?? "").trim();
   if (!raw) return null;
   try {
@@ -57,11 +43,9 @@ export function proxyExitId(acc: GuardAccountLike): string | null {
 }
 
 export function assessAccountRisks(
-  accounts: GuardAccountLike[],
-  pools: GuardPoolLike[]
+  accounts: GuardAccountLike[]
 ): GuardRisk[] {
   const risks: GuardRisk[] = [];
-  const poolById = new Map(pools.map((p) => [p.id, p]));
 
   // 同平台多账号共用同一代理出口
   const byExit = new Map<string, GuardAccountLike[]>();
@@ -107,23 +91,6 @@ export function assessAccountRisks(
   }
 
   for (const acc of accounts) {
-    const pool = acc.proxyPoolId ? poolById.get(acc.proxyPoolId) : undefined;
-    if (pool?.dynamicRotating) {
-      risks.push({
-        level: "medium",
-        code: "dynamic_rotating_ip",
-        message: `「${acc.alias}」所在代理池「${pool.name}」开启了动态轮换，出口 IP 频繁变化易触发风控，建议固定节点`,
-        accountKeys: [guardAccountKey(acc.providerId, acc.uuid)],
-      });
-    }
-    if (pool?.timezone && acc.timezone && pool.timezone !== acc.timezone) {
-      risks.push({
-        level: "low",
-        code: "timezone_mismatch",
-        message: `「${acc.alias}」账号时区 ${acc.timezone} 与代理池时区 ${pool.timezone} 不一致，建议对齐`,
-        accountKeys: [guardAccountKey(acc.providerId, acc.uuid)],
-      });
-    }
     if (acc.authState && acc.authState !== "authenticated" && acc.authState !== "unknown") {
       risks.push({
         level: "low",

@@ -60,15 +60,7 @@ impl SessionManager {
       a.provider_id == pid && a.uuid == norm_uuid && a.auth_state != AuthState::LoggedOut
     })?;
     let proxy_url = Self::resolve_account_effective_proxy(store, acc).ok().flatten();
-    let timezone = acc.timezone.clone().or_else(|| {
-      acc.proxy_pool_id.as_deref().and_then(|pool_id| {
-        store
-          .proxy_pools
-          .iter()
-          .find(|p| p.id == pool_id)
-          .and_then(|p| p.timezone.clone())
-      })
-    });
+    let timezone = acc.timezone.clone();
     Some(ResolvedBrainTarget::Protocol {
       account: acc.clone(),
       proxy_url,
@@ -1884,16 +1876,7 @@ impl SessionManager {
           return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
         }
         let proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
-        let timezone = acc.timezone.clone().or_else(|| {
-          acc.proxy_pool_id.as_deref().and_then(|pid| {
-            locked
-              .store
-              .proxy_pools
-              .iter()
-              .find(|p| p.id == pid)
-              .and_then(|p| p.timezone.clone())
-          })
-        });
+        let timezone = acc.timezone.clone();
         let cue_prof = if key.provider_id.is_cue() {
           acc.active_cue_agent_uid
             .as_deref()
@@ -3791,16 +3774,7 @@ impl SessionManager {
           return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
         }
         let proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
-        let timezone = acc.timezone.clone().or_else(|| {
-          acc.proxy_pool_id.as_deref().and_then(|pid| {
-            locked
-              .store
-              .proxy_pools
-              .iter()
-              .find(|p| p.id == pid)
-              .and_then(|p| p.timezone.clone())
-          })
-        });
+        let timezone = acc.timezone.clone();
         (proxy_url, timezone, None, Vec::new(), None)
       };
       let cue_role_prof = if key.provider_id.is_cue() {

@@ -3606,7 +3606,6 @@ impl SessionManager {
       app_data_dir,
       brain_candidates,
       relay_enabled,
-      relay_pool_id,
       relay_proxy_url,
     ) = {
       let locked = self.inner.lock().await;
@@ -3749,7 +3748,6 @@ impl SessionManager {
         locked.app_data_dir.clone(),
         brain_candidates,
         settings.relay_proxy.enabled,
-        settings.relay_proxy.pool_id.clone(),
         settings.relay_proxy.manual_url.clone(),
       )
     };
@@ -3820,7 +3818,7 @@ impl SessionManager {
     let relay_proxy_cfg = if relay_enabled {
       let sidecar_proxy = crate::singbox_sidecar::get_relay_local_proxy();
       if sidecar_proxy.is_some() {
-        let _ = (&relay_pool_id, &relay_proxy_url);
+        let _ = &relay_proxy_url;
         sidecar_proxy
       } else {
         #[cfg(desktop)]
@@ -3830,7 +3828,6 @@ impl SessionManager {
               "__translate__",
               "free",
               None,
-              relay_pool_id.as_deref(),
               relay_proxy_url.as_deref(),
             )
             .await
@@ -3839,12 +3836,12 @@ impl SessionManager {
         }
         #[cfg(not(desktop))]
         {
-          let _ = (relay_pool_id, relay_proxy_url);
+          let _ = relay_proxy_url;
           None
         }
       }
     } else {
-      let _ = (relay_pool_id, relay_proxy_url);
+      let _ = relay_proxy_url;
       None
     };
     let client = crate::protocol_client::build_protocol_http_client(relay_proxy_cfg.as_ref(), 15)?;

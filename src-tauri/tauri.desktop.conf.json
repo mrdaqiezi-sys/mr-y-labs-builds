@@ -1,8 +1,7 @@
 {
   "bundle": {
     "externalBin": [
-      "binaries/sing-box",
-      "binaries/clash-core"
+      "binaries/sing-box"
     ]
   }
 }

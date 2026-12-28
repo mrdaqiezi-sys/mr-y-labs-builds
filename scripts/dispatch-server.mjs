@@ -12,10 +12,9 @@ createServer((req, res) => {
   const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,OPTIONS" }); res.end(JSON.stringify(obj)); };
   if (req.method === "OPTIONS") return send(200, { ok: true });
   if (token && req.headers.authorization !== `Bearer ${token}`) return send(401, { error: "unauthorized" });
-  const isMonitor = ["/api/ai-monitor/people", "/api/monitor/people"].includes(req.url);
-  if (!isMonitor && !["/api/dispatch/board", "/api/board"].includes(req.url)) return send(404, { error: "not found" });
-  const targetFile = isMonitor ? file.replace(/\.json$/, "") + "-ai-monitor.json" : file;
-  const loadTarget = () => { try { return existsSync(targetFile) ? JSON.parse(readFileSync(targetFile, "utf8")) : (isMonitor ? { people: {} } : empty); } catch { return isMonitor ? { people: {} } : empty; } };
+  if (!["/api/dispatch/board", "/api/board"].includes(req.url)) return send(404, { error: "not found" });
+  const targetFile = file;
+  const loadTarget = () => { try { return existsSync(targetFile) ? JSON.parse(readFileSync(targetFile, "utf8")) : empty; } catch { return empty; } };
   if (req.method === "GET") return send(200, loadTarget());
   if (req.method === "POST") { let b = ""; req.on("data", c => b += c); req.on("end", () => { try { const j = JSON.parse(b); writeFileSync(targetFile, JSON.stringify(j, null, 2)); send(200, { ok: true }); } catch (e) { send(400, { error: String(e) }); } }); return; }
   send(405, { error: "method" });

@@ -78,8 +78,6 @@ impl SessionManager {
     raw_proxy_url: Option<&str>,
     raw_timezone: Option<&str>,
     raw_cookies: Option<&str>,
-    raw_proxy_pool_id: Option<&str>,
-    raw_proxy_pool_node_id: Option<&str>,
     proxy_via_relay: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let (snap_opt, _, _, _) = self
@@ -90,8 +88,6 @@ impl SessionManager {
         raw_proxy_url,
         raw_timezone,
         raw_cookies,
-        raw_proxy_pool_id,
-        raw_proxy_pool_node_id,
         proxy_via_relay,
         true,
       )
@@ -109,8 +105,6 @@ impl SessionManager {
     raw_proxy_url: Option<&str>,
     raw_timezone: Option<&str>,
     raw_cookies: Option<&str>,
-    raw_proxy_pool_id: Option<&str>,
-    raw_proxy_pool_node_id: Option<&str>,
     proxy_via_relay: Option<bool>,
     switch_and_sync: bool,
   ) -> Result<(Option<ManagerSnapshot>, AccountKey, String, bool), String> {
@@ -138,27 +132,9 @@ impl SessionManager {
     } else {
       (trimmed.to_string(), false)
     };
-    let clean_pool_id = raw_proxy_pool_id
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .map(ToString::to_string);
-    let clean_pool_node_id = if clean_pool_id.is_some() {
-      raw_proxy_pool_node_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-    } else {
-      None
-    };
-    let proxy_url = if clean_pool_id.is_some() {
-      None
-    } else {
-      platform::parse_account_proxy(raw_proxy_url.unwrap_or_default())?
-        .map(|url| platform::format_account_proxy(&url))
-    };
-    let effective_via_relay = clean_pool_id.is_none()
-      && proxy_url.is_some()
-      && proxy_via_relay.unwrap_or(false);
+    let proxy_url = platform::parse_account_proxy(raw_proxy_url.unwrap_or_default())?
+      .map(|url| platform::format_account_proxy(&url));
+    let effective_via_relay = proxy_url.is_some() && proxy_via_relay.unwrap_or(false);
     let timezone = platform::parse_account_timezone(raw_timezone.unwrap_or_default())?;
     let mut proxy_raw = proxy_url.clone().unwrap_or_default();
 
@@ -210,12 +186,6 @@ impl SessionManager {
         AuthState::LoggedOut
       };
 
-      if let Some(ref pid) = clean_pool_id {
-        if !locked.store.proxy_pools.iter().any(|p| &p.id == pid) {
-          return Err("所选Clash不存在".to_string());
-        }
-      }
-
       let new_record = AccountRecord {
         provider_id: provider_id.clone(),
         uuid: uuid.clone(),
@@ -225,8 +195,8 @@ impl SessionManager {
         auto_alias,
         proxy_url,
         proxy_via_relay: effective_via_relay,
-        proxy_pool_id: clean_pool_id.clone(),
-        proxy_pool_node_id: clean_pool_node_id.clone(),
+        proxy_pool_id: None,
+        proxy_pool_node_id: None,
         proxy_session_nonce: None,
         timezone,
         avatar_url: None,
@@ -245,11 +215,6 @@ impl SessionManager {
         cue_agents: Vec::new(),
         active_cue_agent_uid: None,
       };
-      if new_record.proxy_pool_id.is_some() {
-        if let Ok(Some(eff)) = Self::resolve_account_effective_proxy(&locked.store, &new_record) {
-          proxy_raw = eff.to_string();
-        }
-      }
       locked.store.accounts.push(new_record);
       if let Err(err) = locked.persist_metadata() {
         locked.store.accounts.pop();
@@ -261,22 +226,8 @@ impl SessionManager {
       (AccountKey { provider_id, uuid }, dir)
     };
 
-    let needs_singbox_sync = effective_via_relay || clean_pool_id.is_some();
-    if needs_singbox_sync {
+    if effective_via_relay {
       let _ = self.sync_singbox_runtime(app).await;
-      if clean_pool_id.is_some() {
-        let locked = self.inner.lock().await;
-        if let Some(acc) = locked
-          .store
-          .accounts
-          .iter()
-          .find(|a| a.provider_id == created_key.provider_id && a.uuid == created_key.uuid)
-        {
-          if let Ok(Some(eff)) = Self::resolve_account_effective_proxy(&locked.store, acc) {
-            proxy_raw = eff.to_string();
-          }
-        }
-      }
     }
 
     if let (Some(specs), Some(url)) = (parsed_cookie_specs.as_ref(), url_opt.as_ref()) {
@@ -356,10 +307,10 @@ impl SessionManager {
           Self::snapshot_from_locked(&locked)
         };
         self.emit_snapshot(app, &snap);
-        return Ok((Some(snap), created_key, resolved_alias, needs_singbox_sync));
+        return Ok((Some(snap), created_key, resolved_alias, effective_via_relay));
       }
 
-      return Ok((None, created_key, resolved_alias, needs_singbox_sync));
+      return Ok((None, created_key, resolved_alias, effective_via_relay));
     }
 
     let resolved_alias = {
@@ -374,9 +325,9 @@ impl SessionManager {
     };
     if switch_and_sync {
       let snap = self.switch_account_internal(app, created_key.clone(), false).await?;
-      Ok((Some(snap), created_key, resolved_alias, needs_singbox_sync))
+      Ok((Some(snap), created_key, resolved_alias, effective_via_relay))
     } else {
-      Ok((None, created_key, resolved_alias, needs_singbox_sync))
+      Ok((None, created_key, resolved_alias, effective_via_relay))
     }
   }
 
@@ -387,8 +338,6 @@ impl SessionManager {
     raw_provider: &str,
     raw_proxy_url: &str,
     account_uuid: Option<&str>,
-    proxy_pool_id: Option<&str>,
-    proxy_pool_node_id: Option<&str>,
     proxy_via_relay: Option<bool>,
   ) -> Result<ProxyTestResult, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
@@ -396,196 +345,6 @@ impl SessionManager {
       .ok_or_else(|| "未找到对应的服务配置".to_string())?
       .info
       .entry_url;
-
-    let clean_pool_id = proxy_pool_id.map(str::trim).filter(|s| !s.is_empty());
-    let clean_pref_node_id = proxy_pool_node_id.map(str::trim).filter(|s| !s.is_empty());
-    let pool_probe = if let Some(pool_id) = clean_pool_id {
-      let probe_uuid = account_uuid
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("probe000");
-
-      enum PoolProbeResolution {
-        Candidate((String, String, bool, Url)),
-        TempSubNode {
-          pool_name: String,
-          node: SubscriptionNode,
-          bypass_tun: bool,
-          enable_ipv6: bool,
-        },
-        NeedsRuntimeSync,
-      }
-
-      let resolve_candidate = |store: &AccountsStoreFile| -> Result<Option<(String, String, bool, Url)>, String> {
-        let acc = store
-          .accounts
-          .iter()
-          .find(|a| a.provider_id == provider_id && a.uuid == probe_uuid);
-        let resolved = Self::resolve_account_pool_route_candidates(
-          store,
-          pool_id,
-          probe_uuid,
-          provider_id.as_str(),
-          acc.map(|a| a.alias.as_str()),
-          acc.and_then(|a| a.proxy_session_nonce.as_deref()),
-          clean_pref_node_id,
-          true,
-        )?;
-        Ok(resolved.map(|(pool_name, candidates, active_idx, pinned, _)| {
-          let (_, node_name, candidate_url) = candidates[active_idx].clone();
-          (pool_name, node_name, pinned, candidate_url)
-        }))
-      };
-
-      let first_try = {
-        let locked = self.inner.lock().await;
-        if let Some(item) = resolve_candidate(&locked.store)? {
-          PoolProbeResolution::Candidate(item)
-        } else {
-          let pool = locked
-            .store
-            .proxy_pools
-            .iter()
-            .find(|p| p.id == pool_id)
-            .ok_or_else(|| "所选Clash不存在".to_string())?;
-          if let Some(pref_id) = clean_pref_node_id {
-            if let Some(reason) = crate::singbox_sidecar::get_skipped_pool_node_reason(pool_id, pref_id) {
-              return Err(format!("所选节点未通过 sing-box 校验：{reason}"));
-            }
-            if let Some(sub_node) = pool.subscription_nodes.iter().find(|n| n.id == pref_id) {
-              if !sub_node.enabled {
-                return Err("所选节点当前未启用，请先在Clash中勾选并保存".to_string());
-              }
-              PoolProbeResolution::TempSubNode {
-                pool_name: pool.name.clone(),
-                node: sub_node.clone(),
-                bypass_tun: pool.bypass_tun,
-                enable_ipv6: locked.store.settings.relay_proxy.enable_ipv6,
-              }
-            } else {
-              return Err("所选指定节点不在当前Clash中，请重新选择或保存Clash".to_string());
-            }
-          } else if pool.subscription_nodes.iter().any(|n| n.enabled) {
-            PoolProbeResolution::NeedsRuntimeSync
-          } else {
-            return Err("所选Clash内没有可用节点（如已勾选订阅节点请先保存Clash）".to_string());
-          }
-        }
-      };
-
-      match first_try {
-        PoolProbeResolution::Candidate(item) => Some(item),
-        PoolProbeResolution::TempSubNode {
-          pool_name,
-          node,
-          bypass_tun,
-          enable_ipv6,
-        } => {
-          let route_tag = format!("池「{}」· {} (固定)", pool_name, node.name);
-          return crate::singbox_sidecar::probe_subscription_node_temp(
-            app,
-            &node,
-            &entry_url,
-            bypass_tun,
-            enable_ipv6,
-            &route_tag,
-          )
-          .await;
-        }
-        PoolProbeResolution::NeedsRuntimeSync => {
-          self.sync_singbox_runtime(app).await?;
-          let locked = self.inner.lock().await;
-          let Some(item) = resolve_candidate(&locked.store)? else {
-            return Err("所选Clash内没有可用节点（如已勾选订阅节点请先保存Clash）".to_string());
-          };
-          Some(item)
-        }
-      }
-    } else {
-      None
-    };
-
-    if let Some((mut pool_name, mut node_name, mut pinned, mut candidate_url)) = pool_probe {
-      let local_host = candidate_url
-        .host_str()
-        .map(|h| h.trim_matches(['[', ']']).to_string());
-      let is_local_candidate = local_host
-        .as_deref()
-        .is_some_and(|h| h == "127.0.0.1" || h == "::1" || h.eq_ignore_ascii_case("localhost"));
-      if is_local_candidate {
-        let local_port = candidate_url.port_or_known_default().unwrap_or(0);
-        let is_managed_singbox = crate::singbox_sidecar::is_managed_local_port(local_port);
-        let connect_host = local_host.as_deref().unwrap_or("127.0.0.1");
-        let port_ready = local_port > 0
-          && tokio::time::timeout(
-            std::time::Duration::from_millis(350),
-            tokio::net::TcpStream::connect((connect_host, local_port)),
-          )
-          .await
-          .is_ok_and(|r| r.is_ok());
-        if is_managed_singbox && (!port_ready || !crate::singbox_sidecar::is_runtime_alive()) {
-          if let Some(pool_id) = clean_pool_id {
-            let _ = self.sync_singbox_runtime(app).await;
-            let probe_uuid = account_uuid
-              .map(str::trim)
-              .filter(|s| !s.is_empty())
-              .unwrap_or("probe000");
-            let locked = self.inner.lock().await;
-            let acc = locked
-              .store
-              .accounts
-              .iter()
-              .find(|a| a.provider_id == provider_id && a.uuid == probe_uuid);
-            if let Ok(Some((p_name, candidates, active_idx, is_pinned, _))) =
-              Self::resolve_account_pool_route_candidates(
-                &locked.store,
-                pool_id,
-                probe_uuid,
-                provider_id.as_str(),
-                acc.map(|a| a.alias.as_str()),
-                acc.and_then(|a| a.proxy_session_nonce.as_deref()),
-                clean_pref_node_id,
-                true,
-              )
-            {
-              let (_, n_name, c_url) = candidates[active_idx].clone();
-              pool_name = p_name;
-              node_name = n_name;
-              pinned = is_pinned;
-              candidate_url = c_url;
-            }
-          }
-        }
-      }
-      let route_tag = format!(
-        "池「{}」· {} ({})",
-        pool_name,
-        node_name,
-        if pinned { "固定" } else { "自动" }
-      );
-      let proxy_str = candidate_url.to_string();
-      let mut result = platform::test_account_proxy(&entry_url, &proxy_str).await?;
-      let exit_info = if result.ok {
-        platform::probe_proxy_exit_ip(&proxy_str).await
-      } else {
-        None
-      };
-      result.route_label = Some(route_tag.clone());
-      if let Some((ip, loc)) = exit_info {
-        let loc_part = loc
-          .as_ref()
-          .map(|l| format!(" ({l})"))
-          .unwrap_or_default();
-        result.exit_ip = Some(ip.clone());
-        result.exit_location = loc;
-        result.message = format!("{route_tag} · {} · 出口 IP {ip}{loc_part}", result.message);
-      } else if result.ok {
-        result.message = format!("{route_tag} · {} · 出口 IP 获取超时", result.message);
-      } else {
-        result.message = format!("{route_tag} · {}", result.message);
-      }
-      return Ok(result);
-    }
 
     let (resolved, probe_session_nonce) = {
       let locked = self.inner.lock().await;
@@ -624,10 +383,7 @@ impl SessionManager {
       let (relay_spec, enable_ipv6) = {
         let locked = self.inner.lock().await;
         (
-          crate::singbox_sidecar::resolve_relay_outbound(
-            &locked.store.settings.relay_proxy,
-            &locked.store.proxy_pools,
-          ),
+          crate::singbox_sidecar::resolve_relay_outbound(&locked.store.settings.relay_proxy),
           locked.store.settings.relay_proxy.enable_ipv6,
         )
       };
@@ -642,7 +398,7 @@ impl SessionManager {
         .await;
       }
       if !is_socks5_single || sys_pre_proxy.is_none() {
-        return Err("请先在「Clash」中启用并配置全局前置线路代理（SOCKS5 模式未配置前置时可关闭此项以默认走系统代理）".to_string());
+        return Err("请先在「设置 → 网络」中启用并配置全局前置线路代理（SOCKS5 模式未配置前置时可关闭此项以默认走系统代理）".to_string());
       }
     }
 
@@ -703,8 +459,6 @@ impl SessionManager {
     raw_alias: &str,
     raw_proxy_url: Option<&str>,
     raw_timezone: Option<&str>,
-    raw_proxy_pool_id: Option<&str>,
-    raw_proxy_pool_node_id: Option<&str>,
     proxy_via_relay: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
@@ -712,7 +466,6 @@ impl SessionManager {
     let alias = raw_alias.trim();
     if alias.is_empty()
       && raw_timezone.is_none()
-      && raw_proxy_pool_id.is_none()
       && (raw_proxy_url.is_none() || !platform::SUPPORTS_ACCOUNT_PROXY)
     {
       return Err("账号别名不能为空".to_string());
@@ -738,49 +491,17 @@ impl SessionManager {
       updated.auto_alias = false;
     }
 
-    if let Some(raw_pid) = raw_proxy_pool_id {
-      let clean_pid = raw_pid.trim();
-      if clean_pid.is_empty() {
-        updated.proxy_pool_id = None;
-        updated.proxy_pool_node_id = None;
-        if let Some(proxy) = proxy_update {
-          updated.proxy_url = proxy.map(|url| platform::format_account_proxy(&url));
-        }
-      } else {
-        if !locked.store.proxy_pools.iter().any(|p| p.id == clean_pid) {
-          return Err("所选Clash不存在".to_string());
-        }
-        updated.proxy_pool_id = Some(clean_pid.to_string());
-        updated.proxy_url = None;
-        if let Some(raw_nid) = raw_proxy_pool_node_id {
-          let clean_nid = raw_nid.trim();
-          updated.proxy_pool_node_id = if clean_nid.is_empty() {
-            None
-          } else {
-            Some(clean_nid.to_string())
-          };
-        }
-      }
-    } else if let Some(proxy) = proxy_update {
+    if let Some(proxy) = proxy_update {
       updated.proxy_url = proxy.map(|url| platform::format_account_proxy(&url));
-      if updated.proxy_url.is_some() {
-        updated.proxy_pool_id = None;
-        updated.proxy_pool_node_id = None;
-      }
-    } else if let Some(raw_nid) = raw_proxy_pool_node_id {
-      if updated.proxy_pool_id.is_some() {
-        let clean_nid = raw_nid.trim();
-        updated.proxy_pool_node_id = if clean_nid.is_empty() {
-          None
-        } else {
-          Some(clean_nid.to_string())
-        };
-      }
+      // Legacy Clash binding is dropped on save: the account falls back to
+      // its independent proxy (or system direct when empty).
+      updated.proxy_pool_id = None;
+      updated.proxy_pool_node_id = None;
     }
 
     if let Some(via) = proxy_via_relay {
-      updated.proxy_via_relay = via && updated.proxy_pool_id.is_none() && updated.proxy_url.is_some();
-    } else if updated.proxy_pool_id.is_some() || updated.proxy_url.is_none() {
+      updated.proxy_via_relay = via && updated.proxy_url.is_some();
+    } else if updated.proxy_url.is_none() {
       updated.proxy_via_relay = false;
     }
 
@@ -855,279 +576,6 @@ impl SessionManager {
     Ok(snap)
   }
 
-  pub async fn fetch_subscription_nodes(
-    &self,
-    source: &str,
-  ) -> Result<Vec<SubscriptionNode>, String> {
-    crate::singbox_sidecar::fetch_subscription_nodes(source).await
-  }
-
-  #[allow(clippy::too_many_arguments)]
-  pub async fn save_proxy_pool(
-    &self,
-    app: &AppHandle,
-    pool_id: Option<&str>,
-    raw_name: &str,
-    raw_proxies: &[String],
-    raw_timezone: Option<&str>,
-    account_keys: &[AccountKey],
-    subscription_url: Option<&str>,
-    node_filter: Option<&str>,
-    subscription_nodes: Option<Vec<SubscriptionNode>>,
-    bypass_tun: bool,
-    dynamic_rotating: bool,
-    allow_skip_cert_verify: bool,
-    enable_ipv6: Option<bool>,
-  ) -> Result<ManagerSnapshot, String> {
-    let name = raw_name.trim();
-    if name.is_empty() {
-      return Err("Clash名称不能为空".to_string());
-    }
-    let has_nonempty_manual = raw_proxies
-      .iter()
-      .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
-    let sub_nodes = subscription_nodes.unwrap_or_default();
-    let has_active_sub = sub_nodes.iter().any(|n| n.enabled);
-    if !has_nonempty_manual && !has_active_sub {
-      return Err("请至少输入一条有效代理地址，或拉取并勾选至少 1 个订阅节点".to_string());
-    }
-    let proxies = if has_nonempty_manual {
-      Self::expand_proxy_pool_entries(raw_proxies)?
-    } else {
-      Vec::new()
-    };
-    #[cfg(mobile)]
-    if has_active_sub {
-      let effective_ipv6 = if let Some(v) = enable_ipv6 {
-        v
-      } else {
-        self.inner.lock().await.store.settings.relay_proxy.enable_ipv6
-      };
-      crate::singbox_sidecar::validate_subscription_nodes(&sub_nodes, effective_ipv6).await?;
-    }
-    let timezone = raw_timezone
-      .map(platform::parse_account_timezone)
-      .transpose()?
-      .flatten();
-    let target_set: HashSet<(ProviderId, String)> = account_keys
-      .iter()
-      .map(|k| (k.provider_id.clone(), k.uuid.clone()))
-      .collect();
-
-    let (resolved_id, prev_pool, prev_account_bindings, prev_enable_ipv6, snap) = {
-      let mut locked = self.inner.lock().await;
-      let resolved_id = pool_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-      let prev_pool = locked
-        .store
-        .proxy_pools
-        .iter()
-        .find(|p| p.id == resolved_id)
-        .cloned();
-      let prev_enable_ipv6 = locked.store.settings.relay_proxy.enable_ipv6;
-      let ipv6_changed = enable_ipv6.is_some_and(|v| v != prev_enable_ipv6);
-      if let Some(v) = enable_ipv6 {
-        locked.store.settings.relay_proxy.enable_ipv6 = v;
-      }
-
-      let clean_sub_url = subscription_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-      let clean_filter = node_filter
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-      let sub_updated_ms = if !sub_nodes.is_empty() {
-        Some(now_ms())
-      } else {
-        None
-      };
-
-      let pool = ProxyPool {
-        id: resolved_id.clone(),
-        name: name.to_string(),
-        proxies: proxies.clone(),
-        timezone: timezone.clone(),
-        subscription_url: clean_sub_url,
-        node_filter: clean_filter,
-        subscription_nodes: sub_nodes,
-        subscription_updated_at_ms: sub_updated_ms,
-        bypass_tun,
-        dynamic_rotating,
-        allow_skip_cert_verify,
-        updated_at_ms: now_ms(),
-      };
-      let prev_dynamic_rotating = prev_pool.as_ref().map(|p| p.dynamic_rotating);
-      if let Some(pos) = locked.store.proxy_pools.iter().position(|p| p.id == resolved_id) {
-        locked.store.proxy_pools[pos] = pool;
-      } else {
-        locked.store.proxy_pools.push(pool);
-      }
-
-      let mut affected_keys = Vec::new();
-      let mut prev_account_bindings = Vec::new();
-      let pool_snapshot = locked
-        .store
-        .proxy_pools
-        .iter()
-        .find(|p| p.id == resolved_id)
-        .cloned();
-      let node_exists_in_pool = |node_id: &str| -> bool {
-        let Some(ref pl) = pool_snapshot else {
-          return false;
-        };
-        if let Some(raw_manual) = node_id.strip_prefix("manual:") {
-          return pl.proxies.iter().any(|p| p == raw_manual);
-        }
-        pl.subscription_nodes
-          .iter()
-          .any(|n| n.enabled && n.id == node_id)
-      };
-      for acc in &mut locked.store.accounts {
-        let key_tuple = (acc.provider_id.clone(), acc.uuid.clone());
-        let should_bind = target_set.contains(&key_tuple);
-        let was_bound = acc.proxy_pool_id.as_deref() == Some(resolved_id.as_str());
-        let orig_binding = (
-          acc.provider_id.clone(),
-          acc.uuid.clone(),
-          acc.proxy_pool_id.clone(),
-          acc.proxy_pool_node_id.clone(),
-          acc.proxy_url.clone(),
-          acc.timezone.clone(),
-        );
-        let mut modified_fields = false;
-        if should_bind {
-          let mut changed = false;
-          if !was_bound {
-            acc.proxy_pool_id = Some(resolved_id.clone());
-            acc.proxy_pool_node_id = None;
-            acc.proxy_url = None;
-            if acc.timezone.is_none() {
-              acc.timezone = timezone.clone();
-            }
-            changed = true;
-            modified_fields = true;
-          } else if let Some(ref pinned_id) = acc.proxy_pool_node_id {
-            if !node_exists_in_pool(pinned_id) {
-              acc.proxy_pool_node_id = None;
-              changed = true;
-              modified_fields = true;
-            }
-          }
-          if !changed && prev_dynamic_rotating.is_some_and(|prev| prev != dynamic_rotating) {
-            changed = true;
-          }
-          if changed || (ipv6_changed && acc.proxy_via_relay) {
-            affected_keys.push(AccountKey {
-              provider_id: acc.provider_id.clone(),
-              uuid: acc.uuid.clone(),
-            });
-          }
-        } else if was_bound {
-          acc.proxy_pool_id = None;
-          acc.proxy_pool_node_id = None;
-          modified_fields = true;
-          affected_keys.push(AccountKey {
-            provider_id: acc.provider_id.clone(),
-            uuid: acc.uuid.clone(),
-          });
-        } else if ipv6_changed && acc.proxy_via_relay {
-          affected_keys.push(AccountKey {
-            provider_id: acc.provider_id.clone(),
-            uuid: acc.uuid.clone(),
-          });
-        }
-        if modified_fields {
-          prev_account_bindings.push(orig_binding);
-        }
-      }
-
-      locked.persist_metadata()?;
-      self.mark_store_dirty();
-
-      let evict_urls: Vec<Option<Url>> = locked
-        .store
-        .accounts
-        .iter()
-        .filter(|a| {
-          a.proxy_pool_id.as_deref() == Some(resolved_id.as_str())
-            || affected_keys
-              .iter()
-              .any(|k| k.provider_id == a.provider_id && k.uuid == a.uuid)
-        })
-        .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
-        .collect();
-      for u in &evict_urls {
-        crate::protocol_client::evict_protocol_http_client(u.as_ref());
-      }
-
-      #[cfg(desktop)]
-      for key in affected_keys {
-        locked.prewarm_failed.remove(&key);
-        if let Some(entry) = locked.warm_pool.remove(&key) {
-          Self::close_warm_entry(app, entry);
-        }
-      }
-      #[cfg(not(desktop))]
-      let _ = app;
-
-      let snap = Self::snapshot_from_locked(&locked);
-      (
-        resolved_id,
-        prev_pool,
-        prev_account_bindings,
-        prev_enable_ipv6,
-        snap,
-      )
-    };
-
-    if let Err(err) = self.sync_singbox_runtime(app).await {
-      let rollback_snap = {
-        let mut locked = self.inner.lock().await;
-        if let Some(old_pool) = prev_pool {
-          if let Some(pos) = locked.store.proxy_pools.iter().position(|p| p.id == resolved_id) {
-            locked.store.proxy_pools[pos] = old_pool;
-          } else {
-            locked.store.proxy_pools.push(old_pool);
-          }
-        } else {
-          locked.store.proxy_pools.retain(|p| p.id != resolved_id);
-        }
-        locked.store.settings.relay_proxy.enable_ipv6 = prev_enable_ipv6;
-        for (pid, uuid, old_pool_id, old_node_id, old_proxy_url, old_tz) in prev_account_bindings {
-          if let Some(acc) = locked
-            .store
-            .accounts
-            .iter_mut()
-            .find(|a| a.provider_id == pid && a.uuid == uuid)
-          {
-            acc.proxy_pool_id = old_pool_id;
-            acc.proxy_pool_node_id = old_node_id;
-            acc.proxy_url = old_proxy_url;
-            acc.timezone = old_tz;
-          }
-        }
-        locked.persist_or_notify(MessageWrites::Unchanged);
-        Self::snapshot_from_locked(&locked)
-      };
-      let _ = self.sync_singbox_runtime(app).await;
-      self.emit_snapshot(app, &rollback_snap);
-      return Err(err);
-    }
-    #[cfg(desktop)]
-    {
-      let locked = self.inner.lock().await;
-      Self::sync_bound_pool_routes(&locked.store, &resolved_id);
-    }
-    #[cfg(mobile)]
-    let _ = resolved_id;
-    Ok(snap)
-  }
-
   pub async fn rotate_account_proxy_session(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1157,9 +605,7 @@ impl SessionManager {
     self.mark_store_dirty();
 
     crate::protocol_client::evict_protocol_http_client(old_effective.as_ref());
-    if let Some(ref pid) = locked.store.accounts[index].proxy_pool_id.clone() {
-      Self::sync_bound_pool_routes(&locked.store, pid);
-    } else if let Ok(Some(new_eff)) =
+    if let Ok(Some(new_eff)) =
       Self::resolve_account_effective_proxy(&locked.store, &locked.store.accounts[index])
     {
       crate::protocol_client::evict_protocol_http_client(Some(&new_eff));
@@ -1204,79 +650,14 @@ impl SessionManager {
     Ok(Self::snapshot_from_locked(&locked))
   }
 
-  pub async fn delete_proxy_pool(
-    &self,
-    app: &AppHandle,
-    pool_id: &str,
-  ) -> Result<ManagerSnapshot, String> {
-    let snap = {
-      let mut locked = self.inner.lock().await;
-      locked.store.proxy_pools.retain(|p| p.id != pool_id);
-      if locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id) {
-        locked.store.settings.relay_proxy.pool_id = None;
-        locked.store.settings.relay_proxy.node_id = None;
-        if locked
-          .store
-          .settings
-          .relay_proxy
-          .manual_url
-          .as_deref()
-          .is_none_or(|s| s.trim().is_empty())
-        {
-          locked.store.settings.relay_proxy.enabled = false;
-        }
-      }
-      let mut affected_keys = Vec::new();
-      for acc in &mut locked.store.accounts {
-        if acc.proxy_pool_id.as_deref() == Some(pool_id) {
-          acc.proxy_pool_id = None;
-          acc.proxy_pool_node_id = None;
-          affected_keys.push(AccountKey {
-            provider_id: acc.provider_id.clone(),
-            uuid: acc.uuid.clone(),
-          });
-        }
-      }
-      locked.persist_metadata()?;
-      self.mark_store_dirty();
-      #[cfg(desktop)]
-      for key in affected_keys {
-        locked.prewarm_failed.remove(&key);
-        if let Some(entry) = locked.warm_pool.remove(&key) {
-          Self::close_warm_entry(app, entry);
-        }
-      }
-      #[cfg(not(desktop))]
-      let _ = app;
-      Self::snapshot_from_locked(&locked)
-    };
-
-    let _ = self.sync_singbox_runtime(app).await;
-    Ok(snap)
-  }
-
   pub async fn update_relay_proxy_settings(
     &self,
     app: &AppHandle,
     enabled: bool,
-    pool_id: Option<&str>,
-    node_id: Option<&str>,
     manual_url: Option<&str>,
     bypass_tun: Option<bool>,
     enable_ipv6: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
-    let clean_pool_id = pool_id
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .map(ToString::to_string);
-    let clean_node_id = if clean_pool_id.is_some() {
-      node_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-    } else {
-      None
-    };
     let clean_manual_url = if let Some(raw) = manual_url.map(str::trim).filter(|s| !s.is_empty()) {
       let parsed = platform::parse_account_proxy(raw)?
         .ok_or_else(|| "前置线路代理地址无效".to_string())?;
@@ -1285,32 +666,24 @@ impl SessionManager {
       None
     };
 
-    if enabled && clean_pool_id.is_none() && clean_manual_url.is_none() {
-      return Err("启用前置线路中转时，请选择Clash节点或填写有效代理地址".to_string());
+    if enabled && clean_manual_url.is_none() {
+      return Err("启用前置线路中转时，请填写有效代理地址".to_string());
     }
 
     let snap = {
       let mut locked = self.inner.lock().await;
-      if let Some(ref pid) = clean_pool_id {
-        if !locked.store.proxy_pools.iter().any(|p| &p.id == pid) {
-          return Err("所选前置Clash不存在".to_string());
-        }
-      }
       let next_bypass = bypass_tun.unwrap_or(locked.store.settings.relay_proxy.bypass_tun);
       let next_ipv6 = enable_ipv6.unwrap_or(locked.store.settings.relay_proxy.enable_ipv6);
       let next_cfg = crate::storage::RelayProxyConfig {
         enabled,
-        pool_id: clean_pool_id,
-        node_id: clean_node_id,
+        pool_id: None,
+        node_id: None,
         manual_url: clean_manual_url,
         bypass_tun: next_bypass,
         enable_ipv6: next_ipv6,
       };
-      if enabled
-        && crate::singbox_sidecar::resolve_relay_outbound(&next_cfg, &locked.store.proxy_pools)
-          .is_none()
-      {
-        return Err("所选前置线路节点无效或当前Clash暂无可用节点".to_string());
+      if enabled && crate::singbox_sidecar::resolve_relay_outbound(&next_cfg).is_none() {
+        return Err("前置线路代理地址无效".to_string());
       }
       let prev = locked.store.settings.relay_proxy.clone();
       locked.store.settings.relay_proxy = next_cfg;
@@ -1351,114 +724,6 @@ impl SessionManager {
     Ok(snap)
   }
 
-  pub async fn test_proxy_pool(
-    &self,
-    app: &AppHandle,
-    raw_provider: &str,
-    raw_proxies: &[String],
-    subscription_nodes: Option<Vec<SubscriptionNode>>,
-    bypass_tun: bool,
-    allow_skip_cert_verify: bool,
-    enable_ipv6: Option<bool>,
-  ) -> Result<Vec<ProxyPoolNodeTestResult>, String> {
-    crate::observability::record_feature("proxy_pool.test");
-    let has_nonempty_manual = raw_proxies
-      .iter()
-      .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
-    let sub_nodes = subscription_nodes.unwrap_or_default();
-    let has_active_sub = sub_nodes.iter().any(|n| n.enabled);
-    if !has_nonempty_manual && !has_active_sub {
-      return Err("请至少输入一条有效代理地址或勾选至少 1 个订阅节点".to_string());
-    }
-    let effective_ipv6 = if let Some(v) = enable_ipv6 {
-      v
-    } else {
-      self.inner.lock().await.store.settings.relay_proxy.enable_ipv6
-    };
-    #[cfg(mobile)]
-    crate::singbox_sidecar::validate_subscription_nodes(&sub_nodes, effective_ipv6).await?;
-    let proxies = if has_nonempty_manual {
-      Self::expand_proxy_pool_entries(raw_proxies)?
-    } else {
-      Vec::new()
-    };
-    let trimmed_provider = raw_provider.trim();
-    let (pid_str, target_url): (String, Option<String>) =
-      if trimmed_provider.is_empty() || trimmed_provider.eq_ignore_ascii_case("generic") {
-        ("muse".to_string(), None)
-      } else {
-        let provider_id =
-          ProviderId::parse(trimmed_provider).ok_or_else(|| "无效的服务标识".to_string())?;
-        let entry_url = resolve_provider(&provider_id)
-          .map(|spec| spec.info.entry_url)
-          .filter(|u| !u.trim().is_empty());
-        (provider_id.as_str().to_string(), entry_url)
-      };
-    let sem = Arc::new(tokio::sync::Semaphore::new(12));
-    let mut tasks = Vec::with_capacity(proxies.len());
-    for proxy in proxies {
-      let resolved = platform::resolve_proxy_url_template(&proxy, &pid_str, "probe000", Some("probe"));
-      let permit_sem = Arc::clone(&sem);
-      let target_owned = target_url.clone();
-      tasks.push(tokio::spawn(async move {
-        let _permit = permit_sem.acquire_owned().await;
-        match platform::test_proxy_node_for_target(&resolved, target_owned.as_deref()).await {
-          Ok(res) => ProxyPoolNodeTestResult {
-            node_id: None,
-            proxy,
-            ok: res.ok,
-            latency_ms: res.latency_ms,
-            message: res.message,
-          },
-          Err(err) => ProxyPoolNodeTestResult {
-            node_id: None,
-            proxy,
-            ok: false,
-            latency_ms: 0,
-            message: err,
-          },
-        }
-      }));
-    }
-    let mut results = Vec::with_capacity(tasks.len());
-    for task in tasks {
-      if let Ok(item) = task.await {
-        results.push(item);
-      }
-    }
-
-    if has_active_sub {
-      let sub_res = crate::singbox_sidecar::test_subscription_nodes_temp(
-        app,
-        &sub_nodes,
-        bypass_tun,
-        allow_skip_cert_verify,
-        effective_ipv6,
-        target_url.as_deref(),
-      )
-      .await?;
-      for (node_id, label, outcome) in sub_res {
-        match outcome {
-          Ok((ms, msg)) => results.push(ProxyPoolNodeTestResult {
-            node_id: Some(node_id),
-            proxy: label,
-            ok: true,
-            latency_ms: ms,
-            message: msg,
-          }),
-          Err(err) => results.push(ProxyPoolNodeTestResult {
-            node_id: Some(node_id),
-            proxy: label,
-            ok: false,
-            latency_ms: 0,
-            message: err,
-          }),
-        }
-      }
-    }
-    Ok(results)
-  }
-
   pub async fn check_accounts_proxy_health(
     &self,
     raw_provider: &str,
@@ -1469,7 +734,7 @@ impl SessionManager {
       .ok_or_else(|| "未找到对应的服务配置".to_string())?;
     let entry_url = spec.info.entry_url;
 
-    let (accounts, pools, relay_enabled) = {
+    let (accounts, relay_enabled) = {
       let locked = self.inner.lock().await;
       let accs = locked
         .store
@@ -1478,34 +743,12 @@ impl SessionManager {
         .filter(|a| a.provider_id == provider_id)
         .cloned()
         .collect::<Vec<_>>();
-      (
-        accs,
-        locked.store.proxy_pools.clone(),
-        locked.store.settings.relay_proxy.enabled,
-      )
+      (accs, locked.store.settings.relay_proxy.enabled)
     };
 
     let mut unique_proxies = HashSet::new();
     for acc in &accounts {
-      if let Some(pid) = acc.proxy_pool_id.as_deref() {
-        if let Some(pool) = pools.iter().find(|p| p.id == pid) {
-          for p in &pool.proxies {
-            unique_proxies.insert(platform::resolve_proxy_url_template_with_session(
-              p,
-              acc.provider_id.as_str(),
-              &acc.uuid,
-              Some(&acc.alias),
-              acc.proxy_session_nonce.as_deref(),
-              true,
-            ));
-          }
-          for u in crate::singbox_sidecar::get_pool_local_proxies(&pool.id) {
-            unique_proxies.insert(u.to_string());
-          }
-          continue;
-        }
-      }
-      if acc.proxy_pool_id.is_none() && acc.proxy_via_relay && relay_enabled {
+      if acc.proxy_via_relay && relay_enabled {
         if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
           unique_proxies.insert(chained.to_string());
           continue;
@@ -1550,156 +793,7 @@ impl SessionManager {
 
     let mut out = Vec::with_capacity(accounts.len());
     for acc in accounts {
-      if let Some(pid) = acc.proxy_pool_id.as_deref() {
-        if let Some(pool) = pools.iter().find(|p| p.id == pid) {
-          let sb_nodes = crate::singbox_sidecar::get_pool_local_nodes(&pool.id);
-          if let Some(node_id) = acc
-            .proxy_pool_node_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-          {
-            let (matched_name, proxy_key) = if let Some(manual_raw) = node_id.strip_prefix("manual:") {
-              if pool.proxies.iter().any(|p| p == manual_raw) {
-                let resolved = platform::resolve_proxy_url_template_with_session(
-                  manual_raw,
-                  acc.provider_id.as_str(),
-                  &acc.uuid,
-                  Some(&acc.alias),
-                  acc.proxy_session_nonce.as_deref(),
-                  true,
-                );
-                (Some(manual_raw.to_string()), Some(resolved))
-              } else {
-                (None, None)
-              }
-            } else {
-              let node = sb_nodes.iter().find(|n| n.node_id == node_id);
-              (
-                node.map(|n| n.name.clone()),
-                node.map(|n| n.url.to_string()),
-              )
-            };
-            let (ok, latency_ms, message) = proxy_key
-              .as_deref()
-              .and_then(|k| result_map.get(k))
-              .cloned()
-              .unwrap_or((false, None, "绑定的Clash或指定节点不可用".to_string()));
-            out.push(AccountProxyHealthResult {
-              provider_id: acc.provider_id,
-              uuid: acc.uuid,
-              configured: true,
-              ok,
-              latency_ms,
-              message,
-              route_label: matched_name.map(|name| format!("{} · {} (固定)", pool.name, name)),
-            });
-            continue;
-          }
-          let mut best_ms: Option<u64> = None;
-          let mut ok_count = 0usize;
-          let mut total_nodes = pool.proxies.len();
-          let mut first_err = None;
-          for p in &pool.proxies {
-            let resolved_p = platform::resolve_proxy_url_template_with_session(
-              p,
-              acc.provider_id.as_str(),
-              &acc.uuid,
-              Some(&acc.alias),
-              acc.proxy_session_nonce.as_deref(),
-              true,
-            );
-            if let Some((ok, ms, msg)) = result_map.get(&resolved_p) {
-              if *ok {
-                ok_count += 1;
-                if let Some(m) = ms {
-                  best_ms = Some(best_ms.map_or(*m, |prev| prev.min(*m)));
-                }
-              } else if first_err.is_none() {
-                first_err = Some(msg.clone());
-              }
-            }
-          }
-          let mut ordered_names: Vec<String> =
-            Vec::with_capacity(pool.proxies.len() + sb_nodes.len());
-          let mut ordered_ids: Vec<String> =
-            Vec::with_capacity(pool.proxies.len() + sb_nodes.len());
-          for p in &pool.proxies {
-            ordered_ids.push(format!("manual:{p}"));
-            ordered_names.push(p.clone());
-          }
-          for n in &sb_nodes {
-            ordered_ids.push(n.node_id.clone());
-            ordered_names.push(n.name.clone());
-            if let Some((ok, ms, msg)) = result_map.get(n.url.as_str()) {
-              if *ok {
-                ok_count += 1;
-                if let Some(m) = ms {
-                  best_ms = Some(best_ms.map_or(*m, |prev| prev.min(*m)));
-                }
-              } else if first_err.is_none() {
-                first_err = Some(msg.clone());
-              }
-            }
-          }
-          total_nodes += sb_nodes.len();
-          let route_label = if ordered_names.is_empty() {
-            None
-          } else {
-            let clean_pref = acc
-              .proxy_pool_node_id
-              .as_deref()
-              .map(str::trim)
-              .filter(|s| !s.is_empty());
-            let (idx, pinned) = match clean_pref.and_then(|pref| {
-              ordered_ids.iter().position(|id| id == pref)
-            }) {
-              Some(i) => (i, true),
-              None => (
-                crate::proxy_bridge::hash_pool_node_index(&acc.uuid, ordered_names.len()),
-                false,
-              ),
-            };
-            Some(format!(
-              "{} · {} ({})",
-              pool.name,
-              ordered_names[idx],
-              if pinned { "固定" } else { "自动" }
-            ))
-          };
-          let ok = ok_count > 0;
-          let route_prefix = route_label
-            .as_ref()
-            .map(|r| format!("[{r}] "))
-            .unwrap_or_default();
-          let message = if ok {
-            format!(
-              "{route_prefix}Clash「{}」可用 ({}/{} 节点 · {}ms)",
-              pool.name,
-              ok_count,
-              total_nodes,
-              best_ms.unwrap_or(0)
-            )
-          } else {
-            format!(
-              "{route_prefix}Clash「{}」全部节点不可用：{}",
-              pool.name,
-              first_err.unwrap_or_else(|| "连接失败".to_string())
-            )
-          };
-          out.push(AccountProxyHealthResult {
-            provider_id: acc.provider_id,
-            uuid: acc.uuid,
-            configured: true,
-            ok,
-            latency_ms: best_ms,
-            message,
-            route_label,
-          });
-          continue;
-        }
-      }
-      if acc.proxy_pool_id.is_none() && acc.proxy_via_relay && relay_enabled {
+      if acc.proxy_via_relay && relay_enabled {
         if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
           let (ok, latency_ms, message) = result_map
             .get(chained.as_str())
