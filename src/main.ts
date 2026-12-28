@@ -128,6 +128,7 @@ import { csvToHtml, extractDocText, isExtractableDoc, markdownToHtml, renderDocH
 import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
 import { bindTodayPanel, loadTodayBoard, renderTodayPanel } from "./today_panel";
 import { bindPrivateCollection, renderPrivateCollection } from "./private_collection";
+import { bindTelegramGroup, renderTelegramGroup } from "./telegram_group";
 import {
   deleteMryAccount, hasServerTokenEncrypted, loadMryAccount, loadMrySession, loadMrySyncState,
   loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount,
@@ -844,6 +845,10 @@ type ModalMode =
   | {
       // 私密收藏：姚总指示并入 Labs，状态/数据在 private_collection.ts（本机存储）。
       kind: "private-collection";
+    }
+  | {
+      // Telegram 群聊：内置群聊已删除（姚总 2026-12-29），转 Telegram。
+      kind: "telegram-group";
     }
   | {
       // Server control panel: visible/controllable only with an active
@@ -6529,6 +6534,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-today-btn" class="lg-topbar-chip ${modal.kind === "today" ? "active" : ""}" type="button" title="${tHtml("Today：今日任务 / 阻塞 / 待验收 / 日报")}">Today</button>
           <button id="open-collection-btn" class="lg-topbar-chip ${modal.kind === "private-collection" ? "active" : ""}" type="button" title="${tHtml("私密收藏：链接收藏 / 今日精选 / 隐私")}">收藏</button>
+          <button id="open-telegram-btn" class="lg-topbar-chip ${modal.kind === "telegram-group" ? "active" : ""}" type="button" title="Telegram 群聊">Telegram</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
@@ -6597,9 +6603,9 @@ function renderDesktopQuickMenu(state: ManagerSnapshot): string {
   return `
     <div id="desktop-quick-backdrop" class="wx-plus-backdrop"></div>
     <div class="wx-plus-menu" role="menu">
-      <button class="wx-plus-item" data-desktop-quick-action="create-group" type="button">
+      <button class="wx-plus-item" data-open-telegram type="button">
         <span class="wx-plus-icon">${ICON_GROUP}</span>
-        <span>${tHtml("发起多 AI 群聊")}</span>
+        <span>${tHtml("Telegram 群聊")}</span>
       </button>
       <div class="wx-plus-divider"></div>
       ${enabledProviders
@@ -6638,7 +6644,7 @@ function buildDefaultChatPlatformFilterPills(state: ManagerSnapshot): ChatFilter
   const pills: ChatFilterPill[] = [
     { id: "all", label: t("全部"), count: 0, hasUnread: false, hasAlert: false },
   ];
-  if (state.groupChats.length > 0) {
+  if (false && state.groupChats.length > 0) {
     pills.push({
       id: "group",
       label: t("群聊"),
@@ -6773,7 +6779,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
   const canDragChatRow = (isPinned: boolean) =>
     !q && (isPinned || desktopChatSortMode === "manual");
 
-  if (effectiveFilter === "all" || effectiveFilter === "group") {
+  if ((effectiveFilter as string) === "__builtin_group_deleted__") {
     for (const g of state.groupChats) {
     const memberNames = g.members
       .map((m) => resolveMemberMeta(state, m).alias)
@@ -7022,9 +7028,9 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     }
     return `
       <div class="wx-empty-col">
-        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : t("暂无账号或群聊")}</div>
+        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : t("暂无账号")}</div>
         <div class="wx-empty-actions">
-          <button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${tHtml("+ 发起群聊")}</button>
+          <button class="wx-pill-btn primary" data-open-telegram type="button">${tHtml("Telegram 群聊")}</button>
           <button class="wx-pill-btn" data-desktop-quick-add="cue" type="button">${tHtml("+ 添加账号")}</button>
         </div>
       </div>
@@ -7210,14 +7216,14 @@ function renderDesktopContactsTab(
     (g) => !q || g.name.toLowerCase().includes(q)
   );
   const groupsCollapsed = !q && desktopCollapsedGroups.has("groups:all");
-  const groupsSectionHtml = `
+  const groupsSectionHtml = ""; void (`
     <div class="wx-contact-section">
       <div class="wx-group-head" data-toggle-desktop-group="groups:all">
         <span class="wx-chevron">${groupsCollapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN}</span>
         <span class="wx-group-icon-pill group">${ICON_GROUP}</span>
         <span class="wx-group-title">${tHtml("多 AI 协同群聊")}</span>
         <span class="wx-group-count">${matchedGroups.length}</span>
-        <button class="wx-group-add-btn" data-desktop-quick-action="create-group" title="${tHtml("发起新群聊")}" type="button">${ICON_PLUS}</button>
+        <button class="wx-group-add-btn" data-open-telegram title="${tHtml("Telegram 群聊")}" type="button">${ICON_PLUS}</button>
       </div>
       ${
         groupsCollapsed
@@ -7225,7 +7231,7 @@ function renderDesktopContactsTab(
           : `<div class="wx-contact-items">
               ${
                 matchedGroups.length === 0
-                  ? `<div class="wx-contact-empty" data-desktop-quick-action="create-group">${tHtml("点击发起第一个多 AI 群聊")}</div>`
+                  ? `<div class="wx-contact-empty" data-open-telegram>${tHtml("打开 Telegram 群聊")}</div>`
                   : matchedGroups
                       .map((g, gIdx) => {
                         const active = viewMode === "groups" && state.activeGroupId === g.id;
@@ -7257,7 +7263,7 @@ function renderDesktopContactsTab(
             </div>`
       }
     </div>
-  `;
+  `); void groupsSectionHtml;
 
   const alertCount = collectDashboardAlertItems(state).length;
   return `
@@ -7272,7 +7278,7 @@ function renderDesktopContactsTab(
     <div class="wx-contacts-scroll-body">
       ${sectionsHtml}
       ${extSectionHtml}
-      ${groupsSectionHtml}
+      
     </div>
   `;
 }
@@ -7371,7 +7377,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
   } else if (desktopTab === "chats") {
     const effective = resolveEffectiveChatFilter(buildChatPlatformFilterPills(state));
     if (effective === "group") {
-      plusTitle = t("发起群聊");
+      plusTitle = t("Telegram 群聊");
     } else if (effective === "external") {
       plusTitle = t("管理 API / CLI 成员");
     } else if (effective !== "all") {
@@ -14044,6 +14050,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>`;
   }
 
+  if (modal.kind === "telegram-group") {
+    return `
+      <div class="${modalOverlayClass()} dp-overlay" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card dispatch-full">
+          ${renderTelegramGroup()}
+        </div>
+      </div>`;
+  }
+
   if (modal.kind === "server-control") {
     const m = modal;
     const session = loadMrySession();
@@ -14731,7 +14746,7 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
   return `
     <div id="mobile-quick-backdrop" class="mobile-quick-backdrop"></div>
     <div class="mobile-quick-menu" role="menu">
-      <button class="mobile-quick-item" data-quick-action="create-group" type="button">${ICON_GROUP}<span>${tHtml("发起群聊")}</span></button>
+      <button class="mobile-quick-item" data-open-telegram type="button">${ICON_GROUP}<span>${tHtml("Telegram 群聊")}</span></button>
       ${enabledProviders
         .map((p) => {
           const unsupported = isUnsupportedProvider(p);
@@ -14765,7 +14780,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
   const canDragMobChatRow = (isPinned: boolean) =>
     !q && state.conflicts.length === 0 && (isPinned || desktopChatSortMode === "manual");
 
-  if (effectiveFilter === "all" || effectiveFilter === "group") {
+  if ((effectiveFilter as string) === "__builtin_group_deleted__") {
     for (const g of state.groupChats) {
     const memberNames = g.members
       .map((m) => resolveMemberMeta(state, m).alias)
@@ -15050,10 +15065,10 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
         <div class="empty-list">
           <div class="empty-icon-circle">${ICON_GROUP}</div>
           <div>${q ? t("未找到匹配的对话或聊天记录") : t("暂无对话与账号")}</div>
-          <div>${q ? t("换个关键词试试") : t("点击右上角 + 新增 AI 账号或发起多账号群聊")}</div>
+          <div>${q ? t("换个关键词试试") : t("点击右上角 + 新增 AI 账号或Telegram 群聊")}</div>
           <div class="im-empty-actions">
             <button id="mobile-goto-contacts-btn" class="btn" type="button">${tHtml("前往联系人")}</button>
-            <button id="create-group-btn" class="btn primary" type="button">${tHtml("+ 发起群聊")}</button>
+            <button data-open-telegram class="btn primary" type="button">${tHtml("Telegram 群聊")}</button>
           </div>
         </div>
       `
@@ -15070,7 +15085,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     </div>
     <div class="mobile-search-bar wx-mob-search-bar">
       <span class="mobile-search-icon">${ICON_SEARCH}</span>
-      <input id="mobile-messages-search" class="mobile-search-input" type="search" placeholder="${tHtml("搜索对话、账号或群聊")}" value="${escapeHtml(mobileMessagesQuery)}" />
+      <input id="mobile-messages-search" class="mobile-search-input" type="search" placeholder="${tHtml("搜索对话或账号")}" value="${escapeHtml(mobileMessagesQuery)}" />
       ${mobileMessagesQuery ? `<button id="mobile-messages-search-clear" class="mini-link-btn" type="button">${tHtml("清空")}</button>` : ""}
     </div>
     ${renderSponsorBannerStrip("mobile")}
@@ -15090,7 +15105,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
     ? state.groupChats.filter((g) => g.name.toLowerCase().includes(query))
     : state.groupChats;
   const groupsCollapsed = !forceExpand && mobileCollapsedGroups.has("groups");
-  const groupsHtml = `
+  const groupsHtml = ""; void (`
     <div class="qq-section">
       <div class="qq-section-head" data-toggle-qq-group="groups">
         <span class="qq-chevron ${groupsCollapsed ? "collapsed" : ""}">▾</span>
@@ -15154,7 +15169,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
             </div>`
       }
     </div>
-  `;
+  `); void groupsHtml;
 
   const providerSectionsHtml = enabledProviders
     .map((p, pIdx) => {
@@ -15287,7 +15302,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
     ${conflictsHtml}
     <div class="mobile-im-scroll">
       <div class="qq-group-list">
-        ${groupsHtml}
+        
         ${providerSectionsHtml}
         ${extSectionHtml}
       </div>
@@ -15454,10 +15469,10 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-val">${extCount}</span>
             <span class="me-cell-arrow">›</span>
           </button>
-          <button id="create-group-btn" class="me-cell" type="button">
+          <button data-open-telegram class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_GROUP}</span>
             <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("发起多账号群聊")}</span>
+              <span class="me-cell-label">${tHtml("Telegram 群聊")}</span>
               <span class="me-cell-sub">${tHtml("多模型并行 / 评审 / A2A 接力")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
@@ -18226,10 +18241,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       <main class="right-placeholder">
         <div class="stage-card">
           <div class="stage-logo-tile group-stage-icon">${ICON_GROUP}</div>
-          <div class="placeholder-title">${tHtml("创建你的跨服务 AI 群聊")}</div>
+          <div class="placeholder-title">${tHtml("Telegram 群聊")}</div>
           <div class="placeholder-desc">${tHtml("支持 Muse / Hark / Cue 网页账号与 OpenAI API / 本地 CLI 混编入群，内置并行、评审流、A2A 接力与独立会话绑定。")}</div>
           <div class="stage-card-actions">
-            <button id="stage-create-group-btn" class="btn primary" type="button">${tHtml("+ 创建群聊")}</button>
+            <button data-open-telegram class="btn primary" type="button">${tHtml("Telegram 群聊")}</button>
           </div>
         </div>
       </main>
@@ -18911,7 +18926,8 @@ function render(): void {
 
   const provider = currentProvider(snapshot);
   const isMobile = isMobilePlatform(snapshot.platform);
-  const isGroupsView = viewMode === "groups";
+  if (viewMode === "groups") viewMode = "provider"; // 内置群聊已删除
+  const isGroupsView = false;
   const anyGroupNeedsAuth = snapshot.groupChats.some(groupHasNeedsAuth);
   const unreadTotal = totalUnreadCount();
   const hasAppUpdate = Boolean(updateState.result?.hasUpdate);
@@ -23483,6 +23499,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   if (modal.kind === "private-collection") {
     bindPrivateCollection(rerenderPreservingScroll);
   }
+
+  document.querySelectorAll("#open-telegram-btn, [data-open-telegram]").forEach((el) => el.addEventListener("click", () => {
+    if (modal.kind === "none") { void setModal({ kind: "telegram-group" }); }
+  }));
+  if (modal.kind === "telegram-group") bindTelegramGroup(rerenderPreservingScroll);
 
   document.querySelectorAll("#open-server-control-btn, [data-open-server-control]").forEach((el) => el.addEventListener("click", () => {
     if (modal.kind !== "none") return;
