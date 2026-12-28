@@ -17,7 +17,7 @@ interface Item {
 }
 interface DailyPick {
   id: string; date: string; url: string; publishedAt: string;
-  likes: number | null; reposts: number | null; note: string;
+  likes: number | null; reposts: number | null; note: string; title?: string;
 }
 interface Store { items: Item[]; daily: DailyPick[]; pinHash: string; blurAll: boolean }
 
@@ -93,15 +93,20 @@ function cardHtml(it: Item, blurAll: boolean): string {
 
 function dailyHtml(p: DailyPick | undefined, blurAll: boolean): string {
   if (!p) return `<div class="pc-empty">今日未找到<br><span>没有符合三天内发布、点赞转发可核实的精选，不拿旧帖凑数。</span></div>`;
-  const hidden = blurAll || !revealed.has(p.id);
+  const hidden = blurAll && !revealed.has(p.id);
+  const fmt = (n: number | null) => n == null ? "不明" : n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n);
   return `<div class="pc-card">
     <div class="pc-card-main ${hidden ? "pc-blurred" : ""}" data-pc-reveal="${escapeHtml(p.id)}" role="button" tabindex="0" title="点一下显示/隐藏">
-      <div class="pc-card-title">今日精选 · ${escapeHtml(p.date)}</div>
-      <div class="pc-card-meta">发布 ${escapeHtml(p.publishedAt || "不明")} · 点赞 ${p.likes ?? "不明"} · 转发 ${p.reposts ?? "不明"}</div>
+      <div class="pc-card-title">${escapeHtml(p.title || `今日精选 · ${p.date}`)}</div>
+      <div class="pc-card-meta">发布 ${escapeHtml(p.publishedAt || "不明")} · 点赞 ${fmt(p.likes)} · 转发 ${fmt(p.reposts)}</div>
       ${p.note ? `<div class="pc-card-note">${escapeHtml(p.note)}</div>` : ""}
       <div class="pc-card-url">${escapeHtml(p.url)}</div>
     </div>
-    <div class="pc-card-actions"><a class="pc-btn" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">打开原帖</a></div>
+    <div class="pc-card-actions">
+      <a class="pc-btn" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">打开原帖</a>
+      <button class="pc-btn" type="button" data-pc-daily-copy="${escapeHtml(p.id)}">复制链接</button>
+      <button class="pc-btn" type="button" data-pc-daily-save-item="${escapeHtml(p.id)}">存入收藏</button>
+    </div>
   </div>`;
 }
 
@@ -123,10 +128,11 @@ export function renderPrivateCollection(): string {
     </div></div>`;
   }
 
-  const todayPick = s.daily.find((d) => d.date === todayKey());
+  const todayPicks = s.daily.filter((d) => d.date === todayKey());
+  const todayPick = todayPicks[0];
   let body = "";
   if (tab === "today") {
-    body = `<div class="pc-section">${todayKey()} · 每日约 10:24 自动精选${dailySyncState ? ` · ${escapeHtml(dailySyncState)}` : ""}</div>${dailyHtml(todayPick, s.blurAll)}<button id="pc-daily-refresh" class="btn pc-wide" type="button">立即同步今日精选</button>`;
+    body = `<div class="pc-section">${todayKey()} · 今日精选 ${todayPicks.length} 条 · 每日约 10:24 自动精选${dailySyncState ? ` · ${escapeHtml(dailySyncState)}` : ""}</div>${todayPicks.length ? todayPicks.map((p) => dailyHtml(p, s.blurAll)).join("") : dailyHtml(undefined, s.blurAll)}<button id="pc-daily-refresh" class="btn pc-wide" type="button">立即同步今日精选</button>${notice ? `<div class="pc-notice">${escapeHtml(notice)}</div>` : ""}`;
   } else if (tab === "collection") {
     const cats = ["全部", ...new Set(s.items.map((i) => i.category))];
     const q = search.trim().toLowerCase();
@@ -161,9 +167,10 @@ export function renderPrivateCollection(): string {
       ${notice ? `<div class="pc-notice">${escapeHtml(notice)}</div>` : ""}
     </div>`;
   } else if (tab === "history") {
-    const past = [...s.daily].sort((a, b) => b.date.localeCompare(a.date));
+    const past = [...s.daily].sort((a, b) => b.date.localeCompare(a.date) || (b.likes ?? 0) - (a.likes ?? 0));
+    const dates = [...new Set(past.map((p) => p.date))];
     body = past.length
-      ? past.map((p) => `<div class="pc-section">${escapeHtml(p.date)}</div>${dailyHtml(p, s.blurAll)}`).join("")
+      ? dates.map((date) => { const list = past.filter((p) => p.date === date); return `<div class="pc-section">${escapeHtml(date)} · ${list.length} 条</div>${list.map((p) => dailyHtml(p, s.blurAll)).join("")}`; }).join("")
       : `<div class="pc-empty">暂无往日精选</div>`;
   } else {
     body = `<div class="pc-form">
@@ -194,18 +201,24 @@ export function renderPrivateCollection(): string {
 async function syncDailyPick(rerender: () => void): Promise<void> {
   dailySyncState = "同步中…"; rerender();
   try {
-    const feed = await invoke<{ date?: string; url?: string; publishedAt?: string; likes?: number | null; reposts?: number | null; note?: string; found?: boolean }>(
+    type FeedItem = { url?: string; publishedAt?: string; likes?: number | null; reposts?: number | null; note?: string; title?: string };
+    const feed = await invoke<{ date?: string; found?: boolean; items?: FeedItem[] } & FeedItem>(
       "private_collection_fetch_daily", { url: `${DAILY_FEED_URL}?t=${Date.now()}` });
-    const pub = new Date(String(feed.publishedAt || "").replace(" ", "T"));
-    const valid = feed.found !== false && /^https?:\/\//i.test(feed.url || "")
-      && feed.date === todayKey() && !Number.isNaN(pub.getTime())
-      && Date.now() - pub.getTime() <= 72 * 3600_000 && pub.getTime() <= Date.now()
-      && typeof feed.likes === "number" && typeof feed.reposts === "number";
-    if (!valid) { dailySyncState = "今日未找到（源已同步，无符合条目）"; rerender(); return; }
+    const rawItems: FeedItem[] = Array.isArray(feed.items) && feed.items.length ? feed.items : [feed];
+    const validItems = rawItems.filter((it) => {
+      const pub = new Date(String(it.publishedAt || "").replace(" ", "T"));
+      return feed.found !== false && /^https?:\/\//i.test(it.url || "")
+        && feed.date === todayKey() && !Number.isNaN(pub.getTime())
+        && Date.now() - pub.getTime() <= 72 * 3600_000 && pub.getTime() <= Date.now()
+        && typeof it.likes === "number" && typeof it.reposts === "number";
+    });
+    if (!validItems.length) { dailySyncState = "今日未找到（源已同步，无符合条目）"; rerender(); return; }
     const s = load();
     s.daily = s.daily.filter((d) => d.date !== todayKey());
-    s.daily.push({ id: uid(), date: todayKey(), url: feed.url!, publishedAt: feed.publishedAt!, likes: feed.likes!, reposts: feed.reposts!, note: feed.note || "" });
-    save(s); dailySyncState = "已同步"; rerender();
+    for (const it of validItems) {
+      s.daily.push({ id: uid(), date: todayKey(), url: it.url!, publishedAt: it.publishedAt!, likes: it.likes!, reposts: it.reposts!, note: it.note || "", title: it.title || "" });
+    }
+    save(s); dailySyncState = `已同步 ${validItems.length} 条`; rerender();
   } catch (e) {
     dailySyncTried = ""; // 失败后重开今日区自动重试，不卡死无反应
     const msg = e instanceof Error ? e.message : String(e);
@@ -245,6 +258,27 @@ export function bindPrivateCollection(rerender: () => void): void {
       const id = el.dataset.pcReveal!;
       if (revealed.has(id)) revealed.delete(id); else revealed.add(id);
       rerenderKeep();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>("[data-pc-daily-copy]").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const p = load().daily.find((d) => d.id === el.dataset.pcDailyCopy);
+      if (!p) return;
+      try { await navigator.clipboard.writeText(p.url); notice = "链接已复制"; }
+      catch { notice = `复制失败，链接：${p.url}`; }
+      rerenderKeep();
+    });
+  });
+  document.querySelectorAll<HTMLElement>("[data-pc-daily-save-item]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const s = load();
+      const p = s.daily.find((d) => d.id === el.dataset.pcDailySaveItem);
+      if (!p) return;
+      if (s.items.some((i) => i.url === p.url)) { notice = "已在收藏库"; rerenderKeep(); return; }
+      const { site, category } = detectCategory(p.url);
+      s.items.unshift({ id: uid(), url: p.url, title: p.title || site, site, category, tags: ["今日精选"], note: p.note, star: false, pinned: false, createdAt: Date.now() });
+      save(s); notice = "已存入收藏库"; rerenderKeep();
     });
   });
 
@@ -302,7 +336,7 @@ export function bindPrivateCollection(rerender: () => void): void {
       notice = "发布时间不在三天（72 小时）内，不存为今日精选"; rerenderKeep(); return;
     }
     const s = load();
-    s.daily = s.daily.filter((d) => d.date !== todayKey());
+    s.daily = s.daily.filter((d) => !(d.date === todayKey() && d.url === url));
     s.daily.push({ id: uid(), date: todayKey(), url, publishedAt, likes: Number(likesRaw), reposts: Number(repostsRaw), note: "" });
     save(s); tab = "today"; notice = ""; rerender();
   });
