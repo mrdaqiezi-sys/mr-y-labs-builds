@@ -16,18 +16,18 @@ TYPE_ZH = {
     "release": "版本发布", "revert": "回退调整",
 }
 SCOPE_ZH = {
-    "dispatch": "调度台", "monitor": "状态监测", "ai-monitor": "状态监测",
+    "dispatch": "调度台",
     "updater": "应用更新", "update": "应用更新", "ios": "iOS 版",
     "android": "安卓版", "mac": "Mac 版", "macos": "Mac 版",
-    "windows": "Windows 版", "win": "Windows 版", "clash": "代理",
+    "windows": "Windows 版", "win": "Windows 版",
     "proxy": "代理", "voice": "群聊语音", "today": "今日页",
     "server": "服务器同步", "sync": "同步", "ui": "界面",
 }
 KEYWORDS = [
-    (r"dispatch|board", "调度台"), (r"monitor", "状态监测"),
+    (r"dispatch|board", "调度台"),
     (r"\bios\b|ipa", "iOS 版"), (r"android|apk", "安卓版"),
     (r"macos|\bmac\b|dmg", "Mac 版"), (r"windows|nsis|\bexe\b", "Windows 版"),
-    (r"updat", "应用更新"), (r"clash|proxy|sing-?box", "代理"),
+    (r"updat", "应用更新"), (r"proxy|sing-?box", "代理"),
     (r"voice|call", "群聊语音"), (r"today", "今日页"),
     (r"server|sync", "服务器同步"), (r"login|auth|account", "账号登录"),
     (r"chat|group", "群聊"), (r"perf|speed|lag|stutter", "流畅度"),
