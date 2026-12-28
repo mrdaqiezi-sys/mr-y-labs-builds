@@ -1279,7 +1279,10 @@ impl SessionManager {
       }
 
       if include_full_config {
-        if let Some(app_cfg) = payload.app_config {
+        if let Some(mut app_cfg) = payload.app_config {
+          // 同步导入的 MCP 服务器/本地 MCP 服务强制禁用，防同步包带任意
+          // stdio command 导入即执行；用户需在本机手动启用。
+          crate::sync_bundle::disable_imported_mcp_config(&mut app_cfg);
           if let Some(mut cu) = app_cfg.computer_use {
             cu.local_brain_agent_id = cu
               .local_brain_agent_id

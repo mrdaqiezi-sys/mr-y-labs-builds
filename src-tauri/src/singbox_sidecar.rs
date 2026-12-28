@@ -1030,61 +1030,60 @@ mod desktop_runtime {
     false
   }
 
-  pub fn resolve_singbox_binary() -> Result<PathBuf, String> {
+  /// sing-box 只允许从应用同目录（打包内置）解析；debug 构建额外允许
+  /// 仓库 binaries/ 开发路径。禁止 PATH 回退与裸命令名，避免 PATH 劫持
+  /// 或当前目录植入同名可执行文件被当作内核启动。
+  pub(super) fn singbox_binary_candidates(
+    exe_dir: Option<&std::path::Path>,
+    manifest_dir: &std::path::Path,
+  ) -> Vec<PathBuf> {
     #[cfg(windows)]
     let exe_name = "sing-box.exe";
     #[cfg(not(windows))]
     let exe_name = "sing-box";
 
-    if let Ok(cur_exe) = std::env::current_exe() {
-      if let Some(dir) = cur_exe.parent() {
-        let bundled = dir.join(exe_name);
-        if bundled.is_file() {
-          return Ok(bundled);
-        }
-      }
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+      candidates.push(dir.join(exe_name));
     }
 
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let target_triple = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-      "aarch64-apple-darwin"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-      "x86_64-apple-darwin"
-    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-      "x86_64-pc-windows-msvc"
-    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
-      "aarch64-pc-windows-msvc"
-    } else {
-      ""
-    };
-    if !target_triple.is_empty() {
-      let dev_name = if cfg!(windows) {
-        format!("sing-box-{target_triple}.exe")
+    if cfg!(debug_assertions) {
+      let target_triple = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+      } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+      } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "x86_64-pc-windows-msvc"
+      } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        "aarch64-pc-windows-msvc"
       } else {
-        format!("sing-box-{target_triple}")
+        ""
       };
-      let dev_path = manifest_dir.join("binaries").join(&dev_name);
-      if dev_path.is_file() {
-        return Ok(dev_path);
+      if !target_triple.is_empty() {
+        let dev_name = if cfg!(windows) {
+          format!("sing-box-{target_triple}.exe")
+        } else {
+          format!("sing-box-{target_triple}")
+        };
+        candidates.push(manifest_dir.join("binaries").join(dev_name));
       }
     }
 
-    if which_in_path(exe_name).is_some() {
-      return Ok(PathBuf::from(exe_name));
+    candidates
+  }
+
+  pub fn resolve_singbox_binary() -> Result<PathBuf, String> {
+    let exe_dir = std::env::current_exe()
+      .ok()
+      .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for cand in singbox_binary_candidates(exe_dir.as_deref(), &manifest_dir) {
+      if cand.is_file() {
+        return Ok(cand);
+      }
     }
 
     Err("未找到内置 sing-box 核心可执行文件，请检查安装完整性或运行 scripts/fetch-sing-box.mjs".to_string())
-  }
-
-  fn which_in_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-      let cand = dir.join(bin);
-      if cand.is_file() {
-        return Some(cand);
-      }
-    }
-    None
   }
 
   fn allocate_free_ports(count: usize) -> Result<Vec<u16>, String> {
@@ -1820,6 +1819,31 @@ default            192.168.1.1        UGScIg                en0
         .unwrap();
       let _ = std::fs::remove_file(&tmp);
       assert!(status.success(), "sing-box check failed for 2-hop chain config");
+    }
+  }
+
+  #[test]
+  fn singbox_binary_candidates_never_fall_back_to_path() {
+    let exe_dir_buf = std::env::temp_dir().join("labs-app");
+    let manifest_dir_buf = std::env::temp_dir().join("repo-src-tauri");
+    let exe_dir = exe_dir_buf.as_path();
+    let manifest_dir = manifest_dir_buf.as_path();
+    let candidates =
+      desktop_runtime::singbox_binary_candidates(Some(exe_dir), manifest_dir);
+    // 首选且 release 下唯一候选：应用同目录内置二进制（绝对路径）。
+    assert_eq!(candidates[0].parent(), Some(exe_dir));
+    assert!(candidates.iter().all(|c| c.is_absolute()));
+    // 不得出现裸命令名（PATH 查找）或 PATH 目录下的候选。
+    assert!(candidates
+      .iter()
+      .all(|c| c.file_name().is_some_and(|n| n.to_string_lossy().starts_with("sing-box"))));
+    if !cfg!(debug_assertions) {
+      assert_eq!(candidates.len(), 1);
+    }
+    // 无 exe 目录时 release 下无任何候选，绝不退到 PATH。
+    let no_exe = desktop_runtime::singbox_binary_candidates(None, manifest_dir);
+    if !cfg!(debug_assertions) {
+      assert!(no_exe.is_empty());
     }
   }
 }

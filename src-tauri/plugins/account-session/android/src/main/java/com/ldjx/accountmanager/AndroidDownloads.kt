@@ -71,12 +71,38 @@ internal object AndroidDownloads {
         return GalleryKind.NONE
     }
 
-    fun save(context: Context, filename: String, mimeType: String, writer: (OutputStream) -> Unit): Saved {
-        require(filename.isNotBlank() && filename != "." && filename != ".." &&
-            filename.none { it == '/' || it == '\\' || it.isISOControl() }) {
+    // 落盘层防御纵深：与 AccountWebActivity 黑名单同口径，可执行/安装包类型改名中和。
+    private val dangerousExtensions = setOf(
+        "apk", "xapk", "apks", "aab", "exe", "msi", "dmg", "pkg", "deb", "rpm",
+        "appimage", "com", "scr", "jar", "dex", "dll", "so", "dylib",
+        "bat", "cmd", "ps1", "vbs", "jse", "wsf", "hta", "lnk", "reg", "cpl", "gadget",
+    )
+    private val dangerousMimes = setOf(
+        "application/vnd.android.package-archive",
+        "application/x-msdownload",
+        "application/x-msi",
+        "application/x-apple-diskimage",
+        "application/java-archive",
+    )
+
+    fun save(context: Context, rawFilename: String, mimeType: String, writer: (OutputStream) -> Unit): Saved {
+        require(rawFilename.isNotBlank() && rawFilename != "." && rawFilename != ".." &&
+            rawFilename.none { it == '/' || it == '\\' || it.isISOControl() }) {
             AccountSessionLanguage.text("无效的文件名", "Invalid filename")
         }
-        val effectiveMime = normalizeMimeType(filename, mimeType)
+        val cleanMime = mimeType.substringBefore(';').trim().lowercase()
+        val dangerous = rawFilename.substringAfterLast('.', "").lowercase() in dangerousExtensions ||
+            cleanMime in dangerousMimes
+        val filename = if (dangerous && !rawFilename.lowercase().endsWith(".txt")) {
+            "$rawFilename.txt"
+        } else {
+            rawFilename
+        }
+        val effectiveMime = if (cleanMime in dangerousMimes) {
+            "text/plain"
+        } else {
+            normalizeMimeType(filename, mimeType)
+        }
         val galleryKind = galleryKindForMime(effectiveMime)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver

@@ -39,6 +39,13 @@ try {
     );
     writeFileSync(manifestPath, manifest);
   }
+  // debug 构建占位 cleartext=true 一并改 false，防扫描误报与误用。
+  try {
+    const gradlePath = new URL("../src-tauri/gen/android/app/build.gradle.kts", import.meta.url);
+    const gradle = readFileSync(gradlePath, "utf8");
+    const fixed = gradle.replaceAll('manifestPlaceholders["usesCleartextTraffic"] = "true"', 'manifestPlaceholders["usesCleartextTraffic"] = "false"');
+    if (fixed !== gradle) writeFileSync(gradlePath, fixed);
+  } catch {}
   writeFileSync(
     new URL("xml/file_paths.xml", destination),
     '<?xml version="1.0" encoding="utf-8"?>\n<paths>\n  <cache-path name="updates" path="updates/" />\n</paths>\n',

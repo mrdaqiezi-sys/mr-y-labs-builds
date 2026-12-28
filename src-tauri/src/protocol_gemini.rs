@@ -1384,7 +1384,6 @@ pub mod desktop_browser_login {
   #[derive(Debug, Clone)]
   struct MonitoredProfile {
     browser: BrowserSpec,
-    profile_dir: PathBuf,
     history_path: PathBuf,
     cookies_path: PathBuf,
     history_sig: Option<(u64, u128)>,
@@ -1869,10 +1868,10 @@ pub mod desktop_browser_login {
     let (_guard, conn) = open_sqlite_readonly_copy(cookies_path).ok()?;
     let sql = match engine {
       BrowserEngine::Chromium => {
-        "SELECT MAX(CASE WHEN last_access_utc > creation_utc THEN last_access_utc ELSE creation_utc END) FROM cookies WHERE host_key LIKE '%google.com' AND name IN ('__Secure-1PSID', '__Secure-1PSIDTS', '__Secure-1PSIDCC')"
+        "SELECT MAX(CASE WHEN last_access_utc > creation_utc THEN last_access_utc ELSE creation_utc END) FROM cookies WHERE (host_key = 'google.com' OR host_key LIKE '%.google.com') AND name IN ('__Secure-1PSID', '__Secure-1PSIDTS', '__Secure-1PSIDCC')"
       }
       BrowserEngine::Firefox => {
-        "SELECT MAX(CASE WHEN lastAccessed > creationTime THEN lastAccessed ELSE creationTime END) FROM moz_cookies WHERE host LIKE '%google.com' AND name IN ('__Secure-1PSID', '__Secure-1PSIDTS', '__Secure-1PSIDCC')"
+        "SELECT MAX(CASE WHEN lastAccessed > creationTime THEN lastAccessed ELSE creationTime END) FROM moz_cookies WHERE (host = 'google.com' OR host LIKE '%.google.com') AND name IN ('__Secure-1PSID', '__Secure-1PSIDTS', '__Secure-1PSIDCC')"
       }
     };
     conn
@@ -1966,13 +1965,17 @@ pub mod desktop_browser_login {
       Ok(out)
     }
 
-    pub fn read_keychain_secret(service: &str, account: &str, display_name: &str) -> Result<String, String> {
-      let out = std::process::Command::new("/usr/bin/security")
+    /// 读取单个浏览器的钥匙串密钥：仅经子进程 stdout 管道进内存，
+    /// 不进 argv/文件/日志；原始输出缓冲复制后立即清零，
+    /// 返回的密钥由调用方派生后清零（见 wipe_bytes）。
+    pub fn read_keychain_secret(service: &str, account: &str, display_name: &str) -> Result<Vec<u8>, String> {
+      let mut out = std::process::Command::new("/usr/bin/security")
         .args(["find-generic-password", "-w", "-s", service, "-a", account])
         .output()
         .map_err(|e| format!("调用 macOS 钥匙串失败: {e}"))?;
       if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        super::wipe_bytes(&mut out.stdout);
         if stderr.contains("User interaction is not allowed") || stderr.contains("canceled") || stderr.contains("denied") {
           return Err(format!(
             "未获得 {display_name} 钥匙串访问权限，请在系统弹窗点击「允许」后重试，或点击下方「手动粘贴 Cookie」"
@@ -1982,9 +1985,14 @@ pub mod desktop_browser_login {
           "读取 {display_name} 钥匙串密钥失败，请允许访问「{service}」后重试，或点击下方「手动粘贴 Cookie」"
         ));
       }
-      let secret = String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches(&['\r', '\n'][..])
-        .to_string();
+      let end = out
+        .stdout
+        .iter()
+        .rposition(|b| *b != b'\r' && *b != b'\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+      let secret = out.stdout[..end].to_vec();
+      super::wipe_bytes(&mut out.stdout);
       if secret.is_empty() {
         return Err(format!("未找到 {display_name} 钥匙串密钥"));
       }
@@ -2273,14 +2281,54 @@ pub mod desktop_browser_login {
     })
   }
 
+  /// 清零密钥缓冲，避免明文密钥在堆上残留到内存回收。
+  #[allow(dead_code)]
+  fn wipe_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+      *b = 0;
+    }
+    std::hint::black_box(buf);
+  }
+
+  /// 单次登录只锁定第一个出现登录活动的 profile（默认浏览器优先序）：
+  /// 锁定后其他浏览器/profile 再有活动也不切换，杜绝一次登录批量
+  /// 触发多个浏览器的钥匙串授权/密钥提取。换浏览器需重新发起登录。
+  fn choose_selected_profile(current: Option<usize>, newly_matched: &[usize]) -> Option<usize> {
+    current.or_else(|| newly_matched.first().copied())
+  }
+
+  /// 密钥缓存防线：已为某个浏览器取过密钥（或失败）后，
+  /// 拒绝再为第二个浏览器取密钥，即使上层选择逻辑被改动。
+  fn key_cache_allows<'a>(mut existing: impl Iterator<Item = &'a String>, cache_key: &str) -> bool {
+    existing.all(|k| k == cache_key)
+  }
+
   pub struct SystemBrowserLoginMonitor {
     profiles: Vec<MonitoredProfile>,
     cdp_baseline_tabs: HashSet<String>,
     cdp_available: bool,
+    selected_profile: Option<usize>,
     #[cfg(target_os = "macos")]
     macos_keys: HashMap<String, Result<[u8; 16], String>>,
     #[cfg(windows)]
     windows_keys: HashMap<String, Result<[u8; 32], String>>,
+  }
+
+  impl Drop for SystemBrowserLoginMonitor {
+    fn drop(&mut self) {
+      #[cfg(target_os = "macos")]
+      for res in self.macos_keys.values_mut() {
+        if let Ok(key) = res {
+          wipe_bytes(key);
+        }
+      }
+      #[cfg(windows)]
+      for res in self.windows_keys.values_mut() {
+        if let Ok(key) = res {
+          wipe_bytes(key);
+        }
+      }
+    }
   }
 
   impl SystemBrowserLoginMonitor {
@@ -2290,7 +2338,7 @@ pub mod desktop_browser_login {
       let mut profiles = Vec::new();
 
       for browser in discover_installed_browsers() {
-        for (profile_dir, history_path, cookies_path) in discover_profiles_for_browser(&browser) {
+        for (_profile_dir, history_path, cookies_path) in discover_profiles_for_browser(&browser) {
           let history_sig = file_with_wal_sig(&history_path);
           let cookies_sig = file_with_wal_sig(&cookies_path);
           let fallback_ts = match browser.engine {
@@ -2305,7 +2353,6 @@ pub mod desktop_browser_login {
             .unwrap_or(fallback_ts);
           profiles.push(MonitoredProfile {
             browser: browser.clone(),
-            profile_dir,
             history_path,
             cookies_path,
             history_sig,
@@ -2347,6 +2394,7 @@ pub mod desktop_browser_login {
         profiles,
         cdp_baseline_tabs,
         cdp_available,
+        selected_profile: None,
         #[cfg(target_os = "macos")]
         macos_keys: HashMap::new(),
         #[cfg(windows)]
@@ -2436,7 +2484,7 @@ pub mod desktop_browser_login {
           let (_guard, conn) = open_sqlite_readonly_copy(&cookies_path)?;
           let mut stmt = conn
             .prepare(
-              "SELECT host, name, value, path, expiry, isHttpOnly, isSecure, sameSite FROM moz_cookies WHERE host LIKE '%google.com'",
+              "SELECT host, name, value, path, expiry, isHttpOnly, isSecure, sameSite FROM moz_cookies WHERE host = 'google.com' OR host LIKE '%.google.com'",
             )
             .map_err(|e| format!("查询 Firefox Cookie 失败: {e}"))?;
           let rows = stmt
@@ -2478,7 +2526,7 @@ pub mod desktop_browser_login {
 
           let mut stmt = conn
             .prepare(
-              "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_httponly, is_secure, samesite FROM cookies WHERE host_key LIKE '%google.com'",
+              "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_httponly, is_secure, samesite FROM cookies WHERE host_key = 'google.com' OR host_key LIKE '%.google.com'",
             )
             .map_err(|e| format!("查询 {} Cookie 失败: {e}", browser.display_name))?;
 
@@ -2519,13 +2567,23 @@ pub mod desktop_browser_login {
           #[cfg(target_os = "macos")]
           let mac_key: Option<[u8; 16]> = if needs_decrypt {
             let cache_key = format!("{}|{}", browser.keychain_service, browser.keychain_account);
+            if !key_cache_allows(self.macos_keys.keys(), &cache_key) {
+              return Err(
+                "本次登录已锁定单个浏览器，拒绝再读取其他浏览器钥匙串；如需换浏览器请重新发起登录"
+                  .to_string(),
+              );
+            }
             if !self.macos_keys.contains_key(&cache_key) {
               let res = macos_crypto::read_keychain_secret(
                 browser.keychain_service,
                 browser.keychain_account,
                 browser.display_name,
               )
-              .and_then(|s| macos_crypto::derive_chrome_key(s.as_bytes()));
+              .and_then(|mut secret| {
+                let derived = macos_crypto::derive_chrome_key(&secret);
+                wipe_bytes(&mut secret);
+                derived
+              });
               self.macos_keys.insert(cache_key.clone(), res);
             }
             match self.macos_keys.get(&cache_key) {
@@ -2540,6 +2598,12 @@ pub mod desktop_browser_login {
           #[cfg(windows)]
           let win_key: Option<[u8; 32]> = if needs_decrypt {
             let cache_key = browser.user_data_dir.to_string_lossy().to_string();
+            if !key_cache_allows(self.windows_keys.keys(), &cache_key) {
+              return Err(
+                "本次登录已锁定单个浏览器，拒绝再读取其他浏览器密钥；如需换浏览器请重新发起登录"
+                  .to_string(),
+              );
+            }
             if !self.windows_keys.contains_key(&cache_key) {
               let res = windows_crypto::load_chromium_master_key(
                 &browser.user_data_dir,
@@ -2650,11 +2714,14 @@ pub mod desktop_browser_login {
         return Ok(Some(captured));
       }
 
+      // 先只扫描活动信号（不读 Cookie、不碰钥匙串），再锁定单个
+      // profile 读取。旧逻辑逐 profile 边扫边读：多个浏览器在等待期
+      // 内有 Google Cookie 轮换/访问活动时，会逐个触发钥匙串授权。
       let count = self.profiles.len();
-      let mut last_fatal_err: Option<String> = None;
+      let mut newly_matched: Vec<usize> = Vec::new();
 
       for idx in 0..count {
-        let mut newly_matched = false;
+        let was_matched = self.profiles[idx].matched;
         let cur_history_sig = file_with_wal_sig(&self.profiles[idx].history_path);
         if cur_history_sig != self.profiles[idx].history_sig {
           self.profiles[idx].history_sig = cur_history_sig;
@@ -2665,14 +2732,12 @@ pub mod desktop_browser_login {
               self.profiles[idx].baseline_visit_us = visit_us;
               self.profiles[idx].matched = true;
               self.profiles[idx].matched_auth_user = extract_auth_user_from_url(&url);
-              newly_matched = true;
             }
           }
         }
 
         let cur_cookies_sig = file_with_wal_sig(&self.profiles[idx].cookies_path);
-        let cookies_changed = cur_cookies_sig != self.profiles[idx].cookies_sig;
-        if cookies_changed {
+        if cur_cookies_sig != self.profiles[idx].cookies_sig {
           self.profiles[idx].cookies_sig = cur_cookies_sig;
           if !self.profiles[idx].matched {
             if let Some(cookie_us) = query_latest_google_cookie_ts(
@@ -2682,28 +2747,64 @@ pub mod desktop_browser_login {
               if cookie_us > self.profiles[idx].baseline_cookie_us {
                 self.profiles[idx].baseline_cookie_us = cookie_us;
                 self.profiles[idx].matched = true;
-                newly_matched = true;
               }
             }
           }
         }
 
-        if self.profiles[idx].matched && (newly_matched || cookies_changed || self.profiles[idx].profile_dir.exists()) {
-          match self.read_profile_cookies(idx) {
-            Ok(Some(captured)) => return Ok(Some(captured)),
-            Ok(None) => {}
-            Err(err) => {
-              last_fatal_err = Some(err);
-              self.profiles[idx].matched = false;
-            }
-          }
+        if self.profiles[idx].matched && !was_matched {
+          newly_matched.push(idx);
         }
       }
 
-      if let Some(err) = last_fatal_err {
-        return Err(err);
+      self.selected_profile = choose_selected_profile(self.selected_profile, &newly_matched);
+      let Some(idx) = self.selected_profile else {
+        return Ok(None);
+      };
+      // 只读锁定的单个 profile；出错也不解锁、不转读其他浏览器，
+      // 避免拒绝授权后级联弹出下一个浏览器的钥匙串弹窗。
+      match self.read_profile_cookies(idx) {
+        Ok(captured) => Ok(captured),
+        Err(err) => Err(err),
       }
-      Ok(None)
+    }
+  }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    #[test]
+    fn single_profile_lock_never_switches_browser() {
+      // 首个活动 profile 锁定；同轮/后续其他浏览器活动不切换
+      assert_eq!(choose_selected_profile(None, &[2, 5]), Some(2));
+      assert_eq!(choose_selected_profile(Some(2), &[5]), Some(2));
+      assert_eq!(choose_selected_profile(Some(2), &[]), Some(2));
+      assert_eq!(choose_selected_profile(None, &[]), None);
+    }
+
+    #[test]
+    fn key_cache_refuses_second_browser() {
+      let existing = vec!["Chrome Safe Storage|Chrome".to_string()];
+      assert!(key_cache_allows(
+        existing.iter(),
+        "Chrome Safe Storage|Chrome"
+      ));
+      assert!(!key_cache_allows(
+        existing.iter(),
+        "Brave Safe Storage|Brave"
+      ));
+      assert!(key_cache_allows(
+        Vec::<String>::new().iter(),
+        "Brave Safe Storage|Brave"
+      ));
+    }
+
+    #[test]
+    fn wipe_bytes_zeroes_secret() {
+      let mut secret = b"keychain-secret".to_vec();
+      wipe_bytes(&mut secret);
+      assert!(secret.iter().all(|b| *b == 0));
     }
   }
 }

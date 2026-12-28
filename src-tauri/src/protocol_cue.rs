@@ -110,15 +110,15 @@ pub fn extract_cue_callback_credential(
     return Err(format!("Cue 登录未完成: {err}"));
   }
   if let Some(expected) = expected_nonce.filter(|s| !s.is_empty()) {
-    if let Some(actual) = parsed
+    // nonce 必须存在且精确匹配：缺失/为空同样拒绝，防止无 nonce 的深链
+    // 回调（本地进程或网页触发 cuedev://）把攻击者 token 绑到待登录账号。
+    let actual = parsed
       .query_pairs()
       .find(|(k, _)| k == "nonce")
       .map(|(_, v)| v.trim().to_string())
-      .filter(|s| !s.is_empty())
-    {
-      if actual != expected {
-        return Err("Cue 登录回调 nonce 校验失败".to_string());
-      }
+      .filter(|s| !s.is_empty());
+    if actual.as_deref() != Some(expected) {
+      return Err("Cue 登录回调 nonce 校验失败".to_string());
     }
   }
   for (k, v) in parsed.query_pairs() {
@@ -2526,9 +2526,31 @@ mod tests {
       ),
       Ok(CueCallbackCredential::SessionToken("tok_abc".to_string()))
     );
-    assert_eq!(
+    // 期望 nonce 时，回调缺 nonce / 空 nonce 一律拒绝（深链登录固定防护）。
+    assert!(
       extract_cue_callback_credential(
         "cuedev://oauth/desktop-callback?login_code=code_123",
+        Some("n1")
+      )
+      .is_err()
+    );
+    assert!(
+      extract_cue_callback_credential(
+        "cuedev://oauth/desktop-callback?token=<redacted>",
+        Some("n1")
+      )
+      .is_err()
+    );
+    assert!(
+      extract_cue_callback_credential(
+        "cuedev://oauth/desktop-callback?token=<redacted>&nonce=",
+        Some("n1")
+      )
+      .is_err()
+    );
+    assert_eq!(
+      extract_cue_callback_credential(
+        "cuedev://oauth/desktop-callback?login_code=code_123&nonce=n1",
         Some("n1")
       ),
       Ok(CueCallbackCredential::LoginCode("code_123".to_string()))

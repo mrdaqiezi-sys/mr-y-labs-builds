@@ -378,7 +378,7 @@ fn verify_update_signature(
   size: Option<u64>,
   filename: &str,
   signature_b64: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(String, u64), String> {
   use base64::Engine as _;
   use ed25519_dalek::{Signature, VerifyingKey};
   let sha = extract_sha256_digest(sha256)
@@ -405,7 +405,7 @@ fn verify_update_signature(
   let msg = update_sign_message(version, platform, url, &sha, size, filename);
   vk.verify_strict(msg.as_bytes(), &Signature::from_bytes(&sig_arr))
     .map_err(|_| "更新清单签名校验失败，拒绝安装".to_string())?;
-  Ok(sha)
+  Ok((sha, size))
 }
 
 fn build_http_client(user_agent: &str, timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -640,6 +640,7 @@ async fn download_to_updates_cache(
   app: &AppHandle,
   url: &str,
   expected_sha256: &str,
+  expected_size: u64,
   filename: &str,
   user_agent: &str,
 ) -> Result<(std::path::PathBuf, u64), String> {
@@ -660,8 +661,8 @@ async fn download_to_updates_cache(
   {
     if dest_path.is_file() {
       if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
-        if actual == want {
-          let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+        let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+        if actual == want && len == expected_size {
           return Ok((dest_path, len));
         }
       }
@@ -734,6 +735,10 @@ async fn download_to_updates_cache(
     "正在校验更新包完整性...",
   );
 
+  if downloaded != expected_size {
+    let _ = std::fs::remove_file(&part_path);
+    return Err("更新包大小与签名清单不一致，拒绝安装".to_string());
+  }
   let actual_hex = format!("{:x}", hasher.finalize());
   if actual_hex != want {
     let _ = std::fs::remove_file(&part_path);
@@ -816,29 +821,193 @@ fn has_write_permission(dir: &std::path::Path) -> bool {
   }
 }
 
-/// 解压前校验 tar 条目：拒绝绝对路径、.. 穿越、symlink/hardlink。
+const MAX_TAR_ENTRIES: usize = 20_000;
+const MAX_TAR_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// 纯校验 tar 清单（names=`tar -tzf`，verbose=`tar -tzvf`，bsdtar 格式）。
+/// 旧实现取 verbose 行最后一列当路径，含空格的条目（如
+/// `x/../../evil y`、真实包名 `Mr.Y Labs.app/...`）会被截断而漏检穿越。
+/// 现按 names 全名逐段校验，并要求：仅普通文件/目录（拒链接/设备/FIFO）、
+/// 全部条目同属一个顶层 .app、无绝对路径/.. /空段、条目数与解压总量有上限。
+/// 返回顶层 .app 名。
+#[allow(dead_code)]
+fn validate_tar_listing(names: &str, verbose: &str) -> Result<String, String> {
+  let name_lines: Vec<&str> = names.lines().collect();
+  let verbose_lines: Vec<&str> = verbose.lines().collect();
+  if name_lines.is_empty() || name_lines.len() != verbose_lines.len() {
+    return Err("更新压缩包条目清单异常，拒绝解压".to_string());
+  }
+  if name_lines.len() > MAX_TAR_ENTRIES {
+    return Err("更新压缩包条目过多，拒绝解压".to_string());
+  }
+  let mut total_bytes: u64 = 0;
+  for line in &verbose_lines {
+    let kind = line.chars().next().unwrap_or('?');
+    if kind != '-' && kind != 'd' {
+      return Err("更新压缩包包含链接或特殊条目，拒绝解压".to_string());
+    }
+    // bsdtar -tv: mode links owner group size month day time path
+    let size: u64 = line
+      .split_whitespace()
+      .nth(4)
+      .and_then(|v| v.parse().ok())
+      .ok_or_else(|| "更新压缩包条目大小异常，拒绝解压".to_string())?;
+    total_bytes = total_bytes
+      .checked_add(size)
+      .filter(|n| *n <= MAX_TAR_EXTRACTED_BYTES)
+      .ok_or_else(|| "更新压缩包解压后过大，拒绝解压".to_string())?;
+  }
+  let mut top_app: Option<String> = None;
+  for raw in &name_lines {
+    let mut path = *raw;
+    while let Some(rest) = path.strip_prefix("./") {
+      path = rest;
+    }
+    if path.is_empty() || path.starts_with('/') {
+      return Err("更新压缩包包含路径穿越条目，拒绝解压".to_string());
+    }
+    let mut segments = path.split('/');
+    let top = segments.next().unwrap_or("");
+    if top.is_empty()
+      || !top.to_ascii_lowercase().ends_with(".app")
+      || segments.any(|seg| seg == ".." || (seg.is_empty() && !path.ends_with('/')))
+    {
+      return Err("更新压缩包包含路径穿越或包外条目，拒绝解压".to_string());
+    }
+    match &top_app {
+      None => top_app = Some(top.to_string()),
+      Some(existing) if existing != top => {
+        return Err("更新压缩包包含多个顶层应用，拒绝解压".to_string());
+      }
+      _ => {}
+    }
+  }
+  top_app.ok_or_else(|| "更新压缩包中未找到 .app 应用目录".to_string())
+}
+
+/// codesign 判定（与现有签名能力匹配，不假装）：
+/// 当前 CI 无 Developer ID 证书，发布 .app 无 _CodeSignature（未签名 bundle），
+/// 权威校验是清单 Ed25519+SHA-256；此时未签名放行、已签名但校验失败
+/// （封签被篡改/损坏）拒绝。一旦构建注入 DIEHAO_MAC_TEAM_ID，
+/// 则必须验签通过且 TeamIdentifier 与钉住值一致（fail-closed）。
+#[allow(dead_code)]
+fn codesign_allows(
+  pinned_team_id: &str,
+  verify_ok: bool,
+  verify_stderr: &str,
+  team_id: Option<&str>,
+) -> bool {
+  let pinned = pinned_team_id.trim();
+  if !pinned.is_empty() {
+    return verify_ok && team_id.is_some_and(|t| t.trim() == pinned);
+  }
+  verify_ok || verify_stderr.contains("not signed at all")
+}
+
+/// Authenticode 判定（同上）：当前无 Windows 代码签名证书、指纹未配，
+/// 无条件 fail-closed 会打断全部现有用户更新，故未钉指纹时以清单
+/// Ed25519+SHA-256 为权威；注入 DIEHAO_WINDOWS_CERT_THUMBPRINT 后
+/// 必须状态 Valid 且指纹一致（fail-closed）。
+#[allow(dead_code)]
+fn authenticode_allows(pinned_thumbprint: &str, status: &str, thumbprint: Option<&str>) -> bool {
+  let normalize = |v: &str| {
+    v.chars()
+      .filter(|c| c.is_ascii_hexdigit())
+      .collect::<String>()
+      .to_ascii_uppercase()
+  };
+  let pinned = normalize(pinned_thumbprint);
+  if pinned.is_empty() {
+    return true;
+  }
+  status.trim().eq_ignore_ascii_case("Valid")
+    && thumbprint.is_some_and(|t| normalize(t) == pinned)
+}
+
+/// 解压前校验 tar 条目，返回顶层 .app 名。
 #[cfg(target_os = "macos")]
-fn validate_tar_entries(archive: &std::path::Path) -> Result<(), String> {
-  let out = std::process::Command::new("/usr/bin/tar")
+fn validate_tar_entries(archive: &std::path::Path) -> Result<String, String> {
+  let names_out = std::process::Command::new("/usr/bin/tar")
+    .arg("-tzf")
+    .arg(archive)
+    .output()
+    .map_err(|e| format!("校验更新压缩包失败: {e}"))?;
+  let verbose_out = std::process::Command::new("/usr/bin/tar")
     .arg("-tzvf")
     .arg(archive)
     .output()
     .map_err(|e| format!("校验更新压缩包失败: {e}"))?;
-  if !out.status.success() {
+  if !names_out.status.success() || !verbose_out.status.success() {
     return Err("更新压缩包条目读取失败".to_string());
   }
-  for line in String::from_utf8_lossy(&out.stdout).lines() {
-    let kind = line.chars().next().unwrap_or('-');
-    if matches!(kind, 'l' | 'h') {
-      return Err("更新压缩包包含链接条目，拒绝解压".to_string());
-    }
-    // tar -tv 最后一列为路径（链接含 " -> "，已在上拒绝）
-    let path = line.rsplit(char::is_whitespace).next().unwrap_or("");
-    if path.starts_with('/') || path.split('/').any(|seg| seg == "..") {
-      return Err("更新压缩包包含路径穿越条目，拒绝解压".to_string());
-    }
+  validate_tar_listing(
+    &String::from_utf8_lossy(&names_out.stdout),
+    &String::from_utf8_lossy(&verbose_out.stdout),
+  )
+}
+
+/// 解压后、替换前校验 .app 代码签名（判定规则见 codesign_allows）。
+#[cfg(target_os = "macos")]
+fn verify_macos_app_signature(app_bundle: &std::path::Path) -> Result<(), String> {
+  let pinned = option_env!("DIEHAO_MAC_TEAM_ID").unwrap_or("").trim();
+  let out = std::process::Command::new("/usr/bin/codesign")
+    .args(["--verify", "--deep", "--strict"])
+    .arg(app_bundle)
+    .output()
+    .map_err(|e| format!("校验新版本代码签名失败: {e}"))?;
+  let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+  let team_id = if pinned.is_empty() {
+    None
+  } else {
+    let detail = std::process::Command::new("/usr/bin/codesign")
+      .args(["-dv", "--verbose=4"])
+      .arg(app_bundle)
+      .output()
+      .map_err(|e| format!("读取新版本代码签名失败: {e}"))?;
+    String::from_utf8_lossy(&detail.stderr)
+      .lines()
+      .find_map(|l| l.strip_prefix("TeamIdentifier="))
+      .map(|v| v.trim().to_string())
+  };
+  if codesign_allows(pinned, out.status.success(), &stderr, team_id.as_deref()) {
+    Ok(())
+  } else {
+    Err("新版本代码签名校验失败，拒绝安装".to_string())
   }
-  Ok(())
+}
+
+/// 启动安装程序前校验 Authenticode（判定规则见 authenticode_allows）。
+#[cfg(windows)]
+fn verify_windows_installer_signature(installer: &std::path::Path) -> Result<(), String> {
+  use std::os::windows::process::CommandExt;
+  const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+  let pinned = option_env!("DIEHAO_WINDOWS_CERT_THUMBPRINT")
+    .unwrap_or("")
+    .trim();
+  if pinned.is_empty() {
+    // 无证书/未钉指纹：不假装校验，权威校验为清单 Ed25519+SHA-256。
+    return Ok(());
+  }
+  let out = std::process::Command::new("powershell.exe")
+    .args([
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-Command",
+      "$s = Get-AuthenticodeSignature -LiteralPath $env:MAAM_UPDATE_INSTALLER;        Write-Output ("{0}|{1}" -f $s.Status, $s.SignerCertificate.Thumbprint)",
+    ])
+    .env("MAAM_UPDATE_INSTALLER", installer)
+    .creation_flags(CREATE_NO_WINDOW)
+    .output()
+    .map_err(|e| format!("校验安装程序签名失败: {e}"))?;
+  let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+  let (status, thumbprint) = text.split_once('|').unwrap_or(("", ""));
+  if out.status.success() && authenticode_allows(pinned, status, Some(thumbprint)) {
+    Ok(())
+  } else {
+    Err("安装程序 Authenticode 签名校验失败，拒绝安装".to_string())
+  }
 }
 
 #[cfg(target_os = "macos")]
@@ -876,24 +1045,23 @@ async fn install_macos_update(
     .parent()
     .ok_or_else(|| "更新包路径异常".to_string())?
     .to_path_buf();
+  // 不可预测的解压目录名 + create_dir 独占创建，防本地预置 symlink 抢占。
   let extract_dir = parent_dir.join(format!(
-    "extract-{}",
+    "extract-{}-{}",
+    std::process::id(),
     std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
-      .map(|d| d.as_secs())
+      .map(|d| d.as_nanos())
       .unwrap_or(0)
   ));
   let archive_path = dest_path.to_path_buf();
   let extract_dir_for_task = extract_dir.clone();
 
   let extracted_app = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
-    if extract_dir_for_task.exists() {
-      let _ = std::fs::remove_dir_all(&extract_dir_for_task);
-    }
-    std::fs::create_dir_all(&extract_dir_for_task)
+    std::fs::create_dir(&extract_dir_for_task)
       .map_err(|e| format!("创建解压目录失败: {e}"))?;
 
-    validate_tar_entries(&archive_path)?;
+    let expected_app = validate_tar_entries(&archive_path)?;
     let status = std::process::Command::new("/usr/bin/tar")
       .arg("-xzf")
       .arg(&archive_path)
@@ -906,25 +1074,36 @@ async fn install_macos_update(
       return Err("解压更新压缩包失败".to_string());
     }
 
-    let mut found_app = None;
+    let mut found_apps = Vec::new();
     for entry in std::fs::read_dir(&extract_dir_for_task)
       .map_err(|e| format!("扫描解压目录失败: {e}"))?
       .flatten()
     {
       let p = entry.path();
-      if p.is_dir()
+      // symlink_metadata：解压结果顶层必须是真实目录而非链接。
+      let is_real_dir = entry
+        .metadata()
+        .map(|m| m.is_dir() && !m.file_type().is_symlink())
+        .unwrap_or(false);
+      if is_real_dir
         && p
           .extension()
           .and_then(|s| s.to_str())
           .map(|ext| ext.eq_ignore_ascii_case("app"))
           .unwrap_or(false)
       {
-        found_app = Some(p);
-        break;
+        found_apps.push(p);
       }
     }
 
-    let app_bundle = found_app.ok_or_else(|| "更新包中未找到 .app 应用目录".to_string())?;
+    if found_apps.len() != 1 {
+      return Err("更新包中 .app 应用目录数量异常，拒绝安装".to_string());
+    }
+    let app_bundle = found_apps.into_iter().next().unwrap();
+    if app_bundle.file_name().and_then(|n| n.to_str()) != Some(expected_app.as_str()) {
+      return Err("更新包应用目录与清单校验不一致，拒绝安装".to_string());
+    }
+    verify_macos_app_signature(&app_bundle)?;
     // 不去 quarantine：保留系统隔离标记，由 Gatekeeper 校验签名/公证。
     Ok(app_bundle)
   })
@@ -1022,6 +1201,8 @@ async fn install_windows_update(
     return Err("不支持的 Windows 安装包格式".to_string());
   }
 
+  verify_windows_installer_signature(dest_path)?;
+
   emit_progress(
     app,
     "installing",
@@ -1083,7 +1264,7 @@ pub async fn download_and_install_update(
     &default_filename_for_platform(&req.version, validated_url.as_str()),
   );
   // SHA 必须来自签名清单：前端传入值仅作为清单字段参与验签，篡改即验签失败。
-  let verified_sha256 = verify_update_signature(
+  let (verified_sha256, verified_size) = verify_update_signature(
     &req.version,
     platform_key,
     validated_url.as_str(),
@@ -1092,6 +1273,8 @@ pub async fn download_and_install_update(
     &signed_filename,
     req.signature.as_deref(),
   )?;
+  #[cfg(not(desktop))]
+  let _ = verified_size;
   let _guard = UpdateLockGuard::try_acquire()?;
   let user_agent = format!("multi-agent-account-manager/{current_version}");
   let filename = signed_filename;
@@ -1129,6 +1312,7 @@ pub async fn download_and_install_update(
       app,
       validated_url.as_str(),
       &verified_sha256,
+      verified_size,
       &filename,
       &user_agent,
     )
@@ -1455,4 +1639,81 @@ mod tests {
     assert!(!is_cross_version_upgrade_allowed("0.9.24", "0.9.13"));
   }
 
+  fn tar_listing(entries: &[(&str, char, u64)]) -> (String, String) {
+    let names = entries.iter().map(|e| e.0).collect::<Vec<_>>().join("\n");
+    let verbose = entries
+      .iter()
+      .map(|e| {
+        format!(
+          "{}rw-r--r--  0 user group {} Jan  1  2020 {}",
+          e.1, e.2, e.0
+        )
+      })
+      .collect::<Vec<_>>()
+      .join("\n");
+    (names, verbose)
+  }
+
+  #[test]
+  fn tar_listing_rejects_traversal_links_and_stray_entries() {
+    // 真实包结构（顶层名含空格）放行
+    let (n, v) = tar_listing(&[
+      ("Mr.Y Labs.app/", 'd', 0),
+      ("Mr.Y Labs.app/Contents/MacOS/multi-agent-account-manager", '-', 1024),
+    ]);
+    assert_eq!(validate_tar_listing(&n, &v).unwrap(), "Mr.Y Labs.app");
+    // ./ 前缀放行
+    let (n, v) = tar_listing(&[("./Mr.Y Labs.app/Contents/Info.plist", '-', 10)]);
+    assert!(validate_tar_listing(&n, &v).is_ok());
+
+    for bad in [
+      // 旧最后一列解析的空格绕过
+      "Mr.Y Labs.app/../../evil y",
+      "../evil",
+      "/tmp/evil",
+      "Mr.Y Labs.app/Contents/../../evil",
+      // 包外条目 / 多个顶层应用
+      "evil.sh",
+      "Other.app/Contents/Info.plist",
+    ] {
+      let entries: Vec<(&str, char, u64)> = if bad.starts_with("Other") {
+        vec![("Mr.Y Labs.app/", 'd', 0), (bad, '-', 1)]
+      } else {
+        vec![(bad, '-', 1)]
+      };
+      let (n, v) = tar_listing(&entries);
+      assert!(validate_tar_listing(&n, &v).is_err(), "should reject {bad}");
+    }
+    // symlink/hardlink/设备/FIFO 一律拒绝
+    for kind in ['l', 'h', 'b', 'c', 'p', 's'] {
+      let (n, v) = tar_listing(&[("Mr.Y Labs.app/Contents/link", kind, 0)]);
+      assert!(validate_tar_listing(&n, &v).is_err(), "kind {kind}");
+    }
+    // 解压总量上限
+    let (n, v) = tar_listing(&[(
+      "Mr.Y Labs.app/Contents/big",
+      '-',
+      MAX_TAR_EXTRACTED_BYTES + 1,
+    )]);
+    assert!(validate_tar_listing(&n, &v).is_err());
+    // 清单行数不一致（换行注入名）拒绝
+    assert!(validate_tar_listing("Mr.Y Labs.app/a\n../../evil", "-rw-r--r--  0 u g 1 Jan 1 2020 x").is_err());
+  }
+
+  #[test]
+  fn platform_signature_policy_matches_signing_capability() {
+    // 无证书现状：Mac 未签名放行（Ed25519 为权威），封签损坏拒绝
+    assert!(codesign_allows("", false, "code object is not signed at all", None));
+    assert!(codesign_allows("", true, "", None));
+    assert!(!codesign_allows("", false, "a sealed resource is missing or invalid", None));
+    // 钉 Team ID 后 fail-closed
+    assert!(codesign_allows("TEAM123456", true, "", Some("TEAM123456")));
+    assert!(!codesign_allows("TEAM123456", true, "", Some("OTHERTEAM1")));
+    assert!(!codesign_allows("TEAM123456", false, "not signed at all", None));
+    // Win 未钉指纹不打断现有更新；钉后必须 Valid+指纹一致
+    assert!(authenticode_allows("", "NotSigned", None));
+    assert!(authenticode_allows("AA BB", "Valid", Some("aabb")));
+    assert!(!authenticode_allows("AABB", "NotSigned", Some("AABB")));
+    assert!(!authenticode_allows("AABB", "Valid", Some("CCDD")));
+  }
 }

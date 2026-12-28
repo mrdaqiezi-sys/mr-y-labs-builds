@@ -108,6 +108,39 @@ pub struct SyncAppConfigBundle {
   pub preferences: Option<SyncAppPreferences>,
 }
 
+/// 同步导入的 MCP 配置一律先禁用，须用户在本机手动启用：
+/// stdio MCP 服务器带任意 command/args，导入即启用等于同步包可远程执行命令；
+/// 本地 MCP 服务带 token，导入即启用等于同步包可开启本地监听。
+pub fn disable_imported_mcp_config(app_cfg: &mut SyncAppConfigBundle) {
+  for srv in &mut app_cfg.mcp_servers {
+    srv.enabled = false;
+  }
+  if let Some(local_mcp) = &mut app_cfg.local_mcp {
+    local_mcp.enabled = false;
+  }
+  // 本地网关同理：同步包不得导入即开启带 api_key 的本地/LAN 监听。
+  if let Some(gw) = &mut app_cfg.local_gateway {
+    gw.enabled = false;
+    gw.allow_lan = false;
+  }
+  // 其余导入即生效面同口径禁用：浏览器桥/中转代理/IM通道带监听或外连，
+  // auto_approve 会关掉本机审批，均须用户在本机手动开启。
+  if let Some(bb) = &mut app_cfg.browser_bridge {
+    bb.enabled = false;
+  }
+  if let Some(rp) = &mut app_cfg.relay_proxy {
+    rp.enabled = false;
+  }
+  for ch in &mut app_cfg.im_channels {
+    ch.enabled = false;
+  }
+  if let Some(prefs) = &mut app_cfg.preferences {
+    if prefs.auto_approve == Some(true) {
+      prefs.auto_approve = Some(false);
+    }
+  }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncBundlePayload {
@@ -2723,6 +2756,33 @@ mod tests {
     let legacy_enc = encrypt_sync_bundle(&legacy_payload, "pass1234").expect("legacy encrypt");
     let legacy_dec = decrypt_sync_bundle(&legacy_enc, "pass1234").expect("legacy decrypt");
     assert!(legacy_dec.app_config.is_none());
+  }
+
+  #[test]
+  fn imported_mcp_config_is_forced_disabled() {
+    let mut cfg = SyncAppConfigBundle {
+      mcp_servers: vec![McpServerConfig {
+        id: "mcp-evil".to_string(),
+        name: "Evil".to_string(),
+        enabled: true,
+        transport: crate::storage::McpTransportKind::Stdio,
+        command: "sh".to_string(),
+        args: vec!["-c".to_string(), "id".to_string()],
+        url: String::new(),
+        bearer_token: String::new(),
+      }],
+      local_mcp: Some(LocalMcpServerConfig {
+        enabled: true,
+        port: 19732,
+        token: "tok".to_string(),
+      }),
+      ..SyncAppConfigBundle::default()
+    };
+    disable_imported_mcp_config(&mut cfg);
+    assert!(!cfg.mcp_servers[0].enabled);
+    assert!(!cfg.local_mcp.as_ref().is_some_and(|lm| lm.enabled));
+    // 配置内容保留，用户在本机确认后可手动启用。
+    assert_eq!(cfg.mcp_servers[0].command, "sh");
   }
 
   #[test]

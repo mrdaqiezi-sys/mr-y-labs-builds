@@ -24,7 +24,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.DownloadListener
-import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -57,6 +56,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -541,7 +541,69 @@ class AccountWebActivity : AppCompatActivity() {
         """
 
         private const val ANDROID_DOWNLOAD_BRIDGE_NAME = "__maamAndroidDownload"
+        private const val DESKTOP_BRIDGE_NAME = "__diehaoDesktop"
         private const val MAX_BLOB_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+
+        // 可执行/安装包类型黑名单：下载一律改名中和（追加 .txt），防任意页面静默落地可安装文件。
+        // 脚本/文本类（sh/js 等）是 AI 生成代码的正常下载需求，不在此列。
+        private val DANGEROUS_DOWNLOAD_EXTENSIONS = setOf(
+            "apk", "xapk", "apks", "aab", "exe", "msi", "dmg", "pkg", "deb", "rpm",
+            "appimage", "com", "scr", "jar", "dex", "dll", "so", "dylib",
+            "bat", "cmd", "ps1", "vbs", "jse", "wsf", "hta", "lnk", "reg", "cpl", "gadget",
+        )
+        private val DANGEROUS_DOWNLOAD_MIMES = setOf(
+            "application/vnd.android.package-archive",
+            "application/x-msdownload",
+            "application/x-msi",
+            "application/x-apple-diskimage",
+            "application/java-archive",
+        )
+
+        private fun isDangerousDownload(filename: String, mimeType: String?): Boolean {
+            val ext = filename.substringAfterLast('.', "").lowercase()
+            if (ext in DANGEROUS_DOWNLOAD_EXTENSIONS) return true
+            val mime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            return mime in DANGEROUS_DOWNLOAD_MIMES
+        }
+
+        private fun neutralizeDangerousDownloadName(filename: String, mimeType: String?): String =
+            if (isDangerousDownload(filename, mimeType) && !filename.lowercase().endsWith(".txt")) {
+                "$filename.txt"
+            } else {
+                filename
+            }
+
+        // WebMessageListener / DocumentStartScript 的 origin 白名单规则（与 hostMatchesAllowed 同口径）。
+        private fun originRulesFor(allowedHosts: List<String>): Set<String> {
+            if (allowedHosts.any { it == "*" }) return setOf("*")
+            val rules = LinkedHashSet<String>()
+            for (host in allowedHosts) {
+                val clean = host.trim().lowercase().removePrefix("*.")
+                if (clean.isEmpty() || clean.contains('/') || clean.contains(':')) continue
+                rules.add("https://$clean")
+                rules.add("https://*.$clean")
+            }
+            return rules
+        }
+
+        // 桌面桥垫片：把旧 postAction(requestId, rawJson) 调用转发到 WebMessageListener 的 postMessage。
+        // 子 frame 即便拿到对象，回调侧也会按 isMainFrame+origin 拒绝。
+        private const val DESKTOP_BRIDGE_SHIM_SCRIPT = """
+            (() => {
+              try {
+                const b = window.__diehaoDesktop;
+                if (!b || typeof b.postMessage !== 'function' || typeof b.postAction === 'function') return;
+                const pm = b.postMessage.bind(b);
+                Object.defineProperty(b, 'postAction', {
+                  value: (requestId, rawJson) => pm(JSON.stringify({
+                    method: 'postAction',
+                    requestId: String(requestId || ''),
+                    rawJson: String(rawJson || ''),
+                  })),
+                });
+              } catch (_) {}
+            })();
+        """
         private const val BLOB_DOWNLOAD_INIT_SCRIPT = """
             (() => {
               try {
@@ -587,7 +649,8 @@ class AccountWebActivity : AppCompatActivity() {
                 };
                 const streamBlobToBridge = (blobUrl, hintName, blobHint) => {
                   const bridge = window.$ANDROID_DOWNLOAD_BRIDGE_NAME;
-                  if (!bridge || typeof bridge.beginDirectBlobDownload !== 'function') return false;
+                  if (!bridge || typeof bridge.postMessage !== 'function') return false;
+                  const sendBridge = (o) => bridge.postMessage(JSON.stringify(o));
                   const token = 'dl_' + Date.now() + '_' + Math.random().toString(36).slice(2);
                   (async () => {
                     try {
@@ -600,7 +663,7 @@ class AccountWebActivity : AppCompatActivity() {
                       if (blob.size > $MAX_BLOB_DOWNLOAD_BYTES) {
                         throw new Error('File exceeds 256MB limit');
                       }
-                      bridge.beginDirectBlobDownload(token, hintName || '', blob.type || '');
+                      sendBridge({method:'beginDirectBlobDownload', token, hintName: hintName || '', mimeType: blob.type || ''});
                       const chunkSize = 384 * 1024;
                       let offset = 0;
                       while (offset < blob.size) {
@@ -612,13 +675,13 @@ class AccountWebActivity : AppCompatActivity() {
                         for (let i = 0; i < bytes.length; i += step) {
                           binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
                         }
-                        bridge.appendBlobChunk(token, btoa(binary));
+                        sendBridge({method:'appendBlobChunk', token, chunk: btoa(binary)});
                         offset += chunkSize;
                       }
-                      bridge.finishBlobDownload(token, false);
+                      sendBridge({method:'finishBlobDownload', token, closeHiddenPopup: false});
                     } catch (e) {
                       try {
-                        bridge.failBlobDownload(token, (e && e.message) ? String(e.message) : 'Failed to read blob', false);
+                        sendBridge({method:'failBlobDownload', token, reason: (e && e.message) ? String(e.message) : 'Failed to read blob', closeHiddenPopup: false});
                       } catch (_) {}
                     }
                   })();
@@ -643,9 +706,9 @@ class AccountWebActivity : AppCompatActivity() {
                   }
                   if (isData || url.startsWith('https://') || url.startsWith('http://')) {
                     const bridge = window.$ANDROID_DOWNLOAD_BRIDGE_NAME;
-                    if (!bridge || typeof bridge.requestDirectDownload !== 'function') return false;
+                    if (!bridge || typeof bridge.postMessage !== 'function') return false;
                     if (shouldSkipDuplicate(url)) return true;
-                    bridge.requestDirectDownload(url, name);
+                    bridge.postMessage(JSON.stringify({method:'requestDirectDownload', url, filename: name}));
                     return true;
                   }
                   return false;
@@ -707,17 +770,22 @@ class AccountWebActivity : AppCompatActivity() {
             val base = if (cleaned.isEmpty()) "download_${System.currentTimeMillis()}" else cleaned
             val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             val hasExt = base.contains('.') && base.substringAfterLast('.').length in 1..8
-            if (!hasExt && cleanMime.isNotEmpty() && cleanMime != "application/octet-stream") {
+            if (!hasExt && cleanMime.isNotEmpty() && cleanMime != "application/octet-stream" &&
+                cleanMime !in DANGEROUS_DOWNLOAD_MIMES
+            ) {
                 val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(cleanMime)
                 if (!ext.isNullOrEmpty()) {
-                    return "$base.$ext"
+                    return neutralizeDangerousDownloadName("$base.$ext", mimeType)
                 }
             }
-            return base
+            return neutralizeDangerousDownloadName(base, mimeType)
         }
 
         private fun resolveMimeType(filename: String, declaredMime: String?): String {
             val trimmed = declaredMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (trimmed in DANGEROUS_DOWNLOAD_MIMES) {
+                return "text/plain"
+            }
             if (trimmed.isNotEmpty() && trimmed != "application/octet-stream") {
                 return trimmed
             }
@@ -1774,6 +1842,7 @@ class AccountWebActivity : AppCompatActivity() {
                     runCatching { view.evaluateJavascript(BLOB_DOWNLOAD_INIT_SCRIPT, null) }
                     snapshotLegacyVaultIfNeeded(spec, url)
                     spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                        runCatching { view.evaluateJavascript(DESKTOP_BRIDGE_SHIM_SCRIPT, null) }
                         runCatching { view.evaluateJavascript(bridgeJs, null) }
                     }
                     val runnable = identityProbeRunnable
@@ -1909,6 +1978,7 @@ class AccountWebActivity : AppCompatActivity() {
                             created.evaluateJavascript(tzScript, null)
                         }
                         spec.desktopBridgeScript?.takeIf { it.isNotBlank() }?.let { bridgeJs ->
+                            created.evaluateJavascript(DESKTOP_BRIDGE_SHIM_SCRIPT, null)
                             created.evaluateJavascript(bridgeJs, null)
                         }
                         committedAuthority = Uri.parse(restoredUrl).encodedAuthority
@@ -2325,7 +2395,7 @@ class AccountWebActivity : AppCompatActivity() {
         popupDomainLabel.text = ""
         popupWebContainer.removeAllViews()
         popup?.setDownloadListener(null)
-        popup?.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
+        popup?.let { removeBridges(it) }
         popup?.destroy()
     }
 
@@ -2351,8 +2421,7 @@ class AccountWebActivity : AppCompatActivity() {
         mainWebContainer.removeAllViews()
         if (view == null) return
         view.setDownloadListener(null)
-        view.removeJavascriptInterface(ANDROID_DOWNLOAD_BRIDGE_NAME)
-        view.removeJavascriptInterface("__diehaoDesktop")
+        removeBridges(view)
         if (retain && spec != null) {
             runCatching { view.stopLoading() }
             view.visibility = View.INVISIBLE
@@ -2367,6 +2436,112 @@ class AccountWebActivity : AppCompatActivity() {
             runCatching { view.webChromeClient = null }
             runCatching { view.webViewClient = WebViewClient() }
             runCatching { view.destroy() }
+        }
+    }
+
+    // JS 桥只经 WebMessageListener 暴露：allowedOriginRules 限定白名单 origin，
+    // 回调再验 isMainFrame + sourceOrigin + 当前会话。addJavascriptInterface 对全 frame
+    // 无 origin 校验，禁止再用；WebView 不支持该特性时桥不暴露（fail closed，
+    // 普通 DownloadListener/导航下载不受影响）。
+    private fun registerBridges(wv: WebView, spec: AndroidAccountSessionSpec, isPopup: Boolean) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val rules = originRulesFor(spec.allowedHosts)
+        if (rules.isEmpty()) return
+        runCatching { WebViewCompat.removeWebMessageListener(wv, ANDROID_DOWNLOAD_BRIDGE_NAME) }
+        runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv,
+                ANDROID_DOWNLOAD_BRIDGE_NAME,
+                rules,
+                WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, _ ->
+                    if (isMainFrame && currentSpec === spec &&
+                        AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId) &&
+                        AccountSessionCoordinator.hostMatchesAllowed(sourceOrigin, spec.allowedHosts)
+                    ) {
+                        dispatchDownloadBridgeMessage(message)
+                    }
+                },
+            )
+        }
+        if (!isPopup) {
+            runCatching { WebViewCompat.removeWebMessageListener(wv, DESKTOP_BRIDGE_NAME) }
+            runCatching {
+                WebViewCompat.addWebMessageListener(
+                    wv,
+                    DESKTOP_BRIDGE_NAME,
+                    rules,
+                    WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, _ ->
+                        if (isMainFrame && currentSpec === spec &&
+                            AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId) &&
+                            AccountSessionCoordinator.hostMatchesAllowed(sourceOrigin, spec.allowedHosts)
+                        ) {
+                            val obj = parseBridgeMessage(message)
+                            val rawJson = obj?.optString("rawJson").orEmpty()
+                            if (obj != null && obj.optString("method") == "postAction" &&
+                                rawJson.length <= 256 * 1024
+                            ) {
+                                desktopBridge.postAction(
+                                    obj.optString("requestId").take(128),
+                                    rawJson,
+                                    false,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun removeBridges(wv: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        runCatching { WebViewCompat.removeWebMessageListener(wv, ANDROID_DOWNLOAD_BRIDGE_NAME) }
+        runCatching { WebViewCompat.removeWebMessageListener(wv, DESKTOP_BRIDGE_NAME) }
+    }
+
+    private fun parseBridgeMessage(message: WebMessageCompat): JSONObject? {
+        val data = message.data ?: return null
+        if (data.length > 1024 * 1024) return null
+        return runCatching { JSONObject(data) }.getOrNull()
+    }
+
+    private fun dispatchDownloadBridgeMessage(message: WebMessageCompat) {
+        val obj = parseBridgeMessage(message) ?: return
+        val token = obj.optString("token").take(128)
+        when (obj.optString("method")) {
+            "requestDirectDownload" -> {
+                val url = obj.optString("url")
+                if (url.length <= 8192) {
+                    blobBridge.requestDirectDownload(url, obj.optString("filename").take(512))
+                }
+            }
+            "beginDirectBlobDownload" -> if (token.isNotEmpty()) {
+                blobBridge.beginDirectBlobDownload(
+                    token,
+                    obj.optString("hintName").take(512),
+                    obj.optString("mimeType").take(128),
+                )
+            }
+            "beginBlobDownload" -> if (token.isNotEmpty()) {
+                blobBridge.beginBlobDownload(
+                    token,
+                    obj.optString("hintName").take(512),
+                    obj.optString("mimeType").take(128),
+                )
+            }
+            "appendBlobChunk" -> if (token.isNotEmpty()) {
+                blobBridge.appendBlobChunk(token, obj.optString("chunk"))
+            }
+            "finishBlobDownload" -> if (token.isNotEmpty()) {
+                blobBridge.finishBlobDownload(token, obj.optBoolean("closeHiddenPopup", false))
+            }
+            "failBlobDownload" -> if (token.isNotEmpty()) {
+                blobBridge.failBlobDownload(
+                    token,
+                    obj.optString("reason").take(512),
+                    obj.optBoolean("closeHiddenPopup", false),
+                )
+            }
         }
     }
 
@@ -2423,27 +2598,26 @@ class AccountWebActivity : AppCompatActivity() {
                     )
                 }
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            val originRules = originRulesFor(spec.allowedHosts)
+            if (originRules.isNotEmpty() &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            ) {
                 runCatching {
-                    WebViewCompat.addDocumentStartJavaScript(wv, BLOB_DOWNLOAD_INIT_SCRIPT, setOf("*"))
+                    WebViewCompat.addDocumentStartJavaScript(wv, BLOB_DOWNLOAD_INIT_SCRIPT, originRules)
                 }
-            }
-            spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                if (!isPopup) {
                     runCatching {
-                        WebViewCompat.addDocumentStartJavaScript(
-                            wv,
-                            tzScript,
-                            setOf("*"),
-                        )
+                        WebViewCompat.addDocumentStartJavaScript(wv, DESKTOP_BRIDGE_SHIM_SCRIPT, originRules)
+                    }
+                }
+                spec.timezoneInitScript?.takeIf { it.isNotBlank() }?.let { tzScript ->
+                    runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(wv, tzScript, originRules)
                     }
                 }
             }
         }
-        wv.addJavascriptInterface(blobBridge, ANDROID_DOWNLOAD_BRIDGE_NAME)
-        if (!isPopup) {
-            wv.addJavascriptInterface(desktopBridge, "__diehaoDesktop")
-        }
+        registerBridges(wv, spec, isPopup)
         wv.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             handleDownloadRequest(wv, spec, url, userAgent, contentDisposition, mimeType, isPopup)
         })
@@ -2713,7 +2887,9 @@ class AccountWebActivity : AppCompatActivity() {
                 for (hop in 0 until 10) {
                     if (sessionGen != activeSessionGeneration.get()) return@execute
                     val scheme = currentUrl.protocol.lowercase()
-                    if (scheme != "https" && (probeAttachment || scheme != "http")) {
+                    val dlHost = currentUrl.host?.lowercase().orEmpty()
+                    val dlLoopback = dlHost == "localhost" || dlHost == "127.0.0.1" || dlHost == "::1"
+                    if (scheme != "https" && !(scheme == "http" && dlLoopback && !probeAttachment)) {
                         throw IllegalArgumentException(AccountSessionLanguage.text("不支持的下载地址协议", "Unsupported download URL protocol"))
                     }
                     val rawConn = if (downloadProxy != null) {
@@ -2824,6 +3000,13 @@ class AccountWebActivity : AppCompatActivity() {
             AccountSessionLanguage.text("正在保存：$fileName…", "Saving $fileName…"),
             canOpen = false, showDir = false, isError = false, autoHide = false,
         )
+        if (payload.length > MAX_BLOB_DOWNLOAD_BYTES / 3 * 4 + 1024) {
+            showDownloadStatus(
+                AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"),
+                canOpen = false, showDir = false, isError = true, autoHide = true,
+            )
+            return
+        }
         downloadExecutor.execute {
             try {
                 val bytes = if (isBase64) {
@@ -2869,7 +3052,8 @@ class AccountWebActivity : AppCompatActivity() {
               const token = $quotedToken;
               const blobUrl = $quotedUrl;
               const bridge = window.$ANDROID_DOWNLOAD_BRIDGE_NAME;
-              if (!bridge) return;
+              if (!bridge || typeof bridge.postMessage !== 'function') return;
+              const sendBridge = (o) => bridge.postMessage(JSON.stringify(o));
               (async () => {
                 try {
                   const pending = window.__maamBlobDownloads;
@@ -2886,7 +3070,7 @@ class AccountWebActivity : AppCompatActivity() {
                     throw new Error(${JSONObject.quote(AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"))});
                   }
                   const mime = blob.type || '';
-                  bridge.beginBlobDownload(token, hintName, mime);
+                  sendBridge({method:'beginBlobDownload', token, hintName, mimeType: mime});
                   const chunkSize = 384 * 1024;
                   let offset = 0;
                   while (offset < blob.size) {
@@ -2898,13 +3082,13 @@ class AccountWebActivity : AppCompatActivity() {
                     for (let i = 0; i < bytes.length; i += step) {
                       binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
                     }
-                    bridge.appendBlobChunk(token, btoa(binary));
+                    sendBridge({method:'appendBlobChunk', token, chunk: btoa(binary)});
                     offset += chunkSize;
                   }
-                  bridge.finishBlobDownload(token, ${if (isPopup) "true" else "false"});
+                  sendBridge({method:'finishBlobDownload', token, closeHiddenPopup: ${if (isPopup) "true" else "false"}});
                 } catch (e) {
                   try {
-                    bridge.failBlobDownload(token, (e && e.message) ? String(e.message) : ${JSONObject.quote(AccountSessionLanguage.text("读取 Blob 文件失败", "Failed to read blob file"))}, ${if (isPopup) "true" else "false"});
+                    sendBridge({method:'failBlobDownload', token, reason: (e && e.message) ? String(e.message) : ${JSONObject.quote(AccountSessionLanguage.text("读取 Blob 文件失败", "Failed to read blob file"))}, closeHiddenPopup: ${if (isPopup) "true" else "false"}});
                   } catch (_) {}
                 }
               })();
@@ -2914,10 +3098,18 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     private inner class AndroidBlobDownloadBridge {
-        @JavascriptInterface
         fun requestDirectDownload(url: String, filename: String) {
             val cleanedUrl = url.trim()
             if (cleanedUrl.isEmpty()) return
+            val parsed = runCatching { Uri.parse(cleanedUrl) }.getOrNull() ?: return
+            val scheme = parsed.scheme?.lowercase().orEmpty()
+            val host = parsed.host?.lowercase().orEmpty()
+            val isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+            if (scheme != "https" && !(scheme == "http" && isLoopback) &&
+                scheme != "blob" && scheme != "data"
+            ) {
+                return
+            }
             uiHandler.post {
                 val spec = currentSpec ?: return@post
                 val view = if (popupOverlayRoot.visibility == View.VISIBLE && popupWebView != null) {
@@ -2940,7 +3132,6 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
-        @JavascriptInterface
         fun beginDirectBlobDownload(token: String, hintName: String, mimeType: String) {
             val gen = activeSessionGeneration.get()
             val defaultName = sanitizeDownloadFilename(hintName.trim().ifEmpty { null }, mimeType)
@@ -2954,7 +3145,6 @@ class AccountWebActivity : AppCompatActivity() {
             beginBlobDownload(token, hintName, mimeType)
         }
 
-        @JavascriptInterface
         fun beginBlobDownload(token: String, hintName: String, mimeType: String) {
             val meta = synchronized(blobLock) {
                 val m = pendingBlobTokens.remove(token) ?: return
@@ -3001,7 +3191,6 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
-        @JavascriptInterface
         fun appendBlobChunk(token: String, base64Chunk: String) {
             val session = synchronized(blobLock) { activeBlobSessions[token] } ?: return
             if (session.generation != activeSessionGeneration.get()) {
@@ -3034,7 +3223,6 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
-        @JavascriptInterface
         fun finishBlobDownload(token: String, closeHiddenPopup: Boolean) {
             val session = synchronized(blobLock) { activeBlobSessions.remove(token) }
             if (closeHiddenPopup) {
@@ -3083,7 +3271,6 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
-        @JavascriptInterface
         fun failBlobDownload(token: String, reason: String, closeHiddenPopup: Boolean) {
             val gen = abortBlobSession(token) ?: synchronized(blobLock) {
                 pendingBlobTokens.remove(token)?.generation
@@ -3159,7 +3346,6 @@ class AccountWebActivity : AppCompatActivity() {
     }
 
     private inner class AndroidDesktopBridge {
-        @JavascriptInterface
         fun postAction(requestId: String, rawJson: String, @Suppress("UNUSED_PARAMETER") ignoredApproved: Boolean) {
             val spec = currentSpec ?: return
             val parsed = parseDesktopActionBatch(rawJson)
@@ -3224,12 +3410,19 @@ class AccountWebActivity : AppCompatActivity() {
 
     private fun copyStreamWithCheck(input: InputStream, output: OutputStream, sessionGen: Long) {
         val buf = ByteArray(16 * 1024)
+        var total = 0L
         while (true) {
             if (Thread.currentThread().isInterrupted || sessionGen != activeSessionGeneration.get()) {
                 throw InterruptedException(AccountSessionLanguage.text("会话已切换", "Session switched"))
             }
             val n = input.read(buf)
             if (n <= 0) break
+            total += n
+            if (total > MAX_BLOB_DOWNLOAD_BYTES) {
+                throw IllegalStateException(
+                    AccountSessionLanguage.text("文件超过 256MB 大小限制", "File exceeds 256MB limit"),
+                )
+            }
             output.write(buf, 0, n)
         }
         output.flush()
