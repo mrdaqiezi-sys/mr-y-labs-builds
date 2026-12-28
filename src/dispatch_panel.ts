@@ -7,6 +7,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { escapeHtml, t, tHtml } from "./i18n";
 
+// 导入/同步数据不可信：颜色只允许 #RRGGBB，签字图只允许本机 canvas 的 PNG data URL，
+// 进度钳制为 0-100 整数，防止 CSS 注入、追踪像素与 UI 撑坏。
+const safeSeatColor = (c: unknown): string =>
+  typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c : "#64748B";
+const safeSignatureSrc = (v: unknown): string =>
+  typeof v === "string" && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) ? v : "";
+const safeProgress = (v: unknown): number =>
+  Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+
 interface Worker {
   id: string; name: string; kind: string; specialty: string; color: string;
   status: string; role: string; capacity: number; enabled: boolean;
@@ -218,7 +227,7 @@ export function renderDispatchBackendPanel(): string {
   const seatChip = (task: BTask): string => {
     const w = task.workerId ? workerById.get(task.workerId) : undefined;
     if (!w) return `<span class="dp-chip dp-chip-none">${tHtml("未指派")}</span>`;
-    return `<span class="dp-chip" style="--seat:${escapeHtml(w.color || "#64748B")}"><i></i>${escapeHtml(w.name)}</span>`;
+    return `<span class="dp-chip" style="--seat:${safeSeatColor(w.color)}"><i></i>${escapeHtml(w.name)}</span>`;
   };
 
   const taskCard = (task: BTask): string => {
@@ -234,8 +243,8 @@ export function renderDispatchBackendPanel(): string {
       <div class="dp-card-title">${escapeHtml(task.title)}</div>
       ${meta.instruction ? `<div class="dp-card-desc">${escapeHtml(meta.instruction.slice(0, 140))}</div>` : ""}
       ${meta.expected ? `<div class="dp-card-desc">${tHtml("预期：{0}", escapeHtml(meta.expected.slice(0, 80)))}</div>` : ""}
-      <div class="dp-card-row">${seatChip(task)}<span class="dp-pct">${task.progress}%</span></div>
-      <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${task.progress}%"></div></div>
+      <div class="dp-card-row">${seatChip(task)}<span class="dp-pct">${safeProgress(task.progress)}%</span></div>
+      <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${safeProgress(task.progress)}%"></div></div>
       ${task.result ? `<div class="dp-card-result">${escapeHtml(task.result.slice(0, 120))}</div>` : ""}
       <div class="dp-card-meta">${tHtml("更新 {0}", fmtTime(task.updatedAt))}${meta.tags.length ? ` · ${meta.tags.map((x) => `#${escapeHtml(x)}`).join(" ")}` : ""}</div>
       <div class="dp-card-actions">
@@ -246,7 +255,7 @@ export function renderDispatchBackendPanel(): string {
         ${task.status !== "done" ? `<button class="mini-btn" data-dp-push="${escapeHtml(task.id)}" type="button">${tHtml("推送催办")}</button>` : ""}
         <button class="mini-btn danger" data-dp-del="${escapeHtml(task.id)}" type="button">${tHtml("删除")}</button>
       </div>
-      ${task.acceptSignature ? `<div class="dp-card-row"><span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${escapeHtml(task.acceptSignature)}" style="height:32px;max-width:140px;object-fit:contain" /></span><span class="dp-card-meta">${tHtml("姚总已签字验收")} ${task.acceptSignedAt ? fmtTime(task.acceptSignedAt) : ""}</span></div>` : ""}
+      ${safeSignatureSrc(task.acceptSignature) ? `<div class="dp-card-row"><span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${safeSignatureSrc(task.acceptSignature)}" referrerpolicy="no-referrer" style="height:32px;max-width:140px;object-fit:contain" /></span><span class="dp-card-meta">${tHtml("姚总已签字验收")} ${task.acceptSignedAt ? fmtTime(task.acceptSignedAt) : ""}</span></div>` : ""}
       ${task.status === "review" && signingTaskId === task.id ? `
       <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
         <div class="modal-hint">${tHtml("姚总签字验收：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字验收」；未签字不能验收通过。退回不需签字。")}</div>
@@ -316,10 +325,10 @@ export function renderDispatchBackendPanel(): string {
         <button class="dp-person" data-dp-boss="1" type="button" style="--seat:#FACC15" title="${tHtml("点击查看审批与日报（清除席位筛选）")}"><i>姚</i><em>${tHtml("姚总 拍板")}</em></button>
         <span class="dp-room">${tHtml("审批")} ${b.approvals.filter(a=>a.status.startsWith("pending")).length} · ${tHtml("日报")} ${b.dailyReports.length}</span></div>
       <div class="dp-floor ${floorView==="all"||floorView==="2"?"":"is-dim"}" data-dp-floorview="2" role="button" tabindex="0" title="${tHtml("点击查看二楼 · 运营")}"><span class="dp-floor-tag">${tHtml("二楼 · 运营")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
+        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${safeSeatColor(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("统筹 / 策划 / 编剧 / 视频")}</span></div>
       <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}" data-dp-floorview="1" role="button" tabindex="0" title="${tHtml("点击查看一楼 · 执行")}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
+        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person ${seatFilter===w.id?"is-active":""}" data-dp-seat="${escapeHtml(w.id)}" type="button" aria-pressed="${seatFilter===w.id}" title="${tHtml("点击按此席位筛选，再点取消")}" style="--seat:${safeSeatColor(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("开发 / 复核 / 代码 / 视觉")} · ${tHtml("进行中")} ${count("running")} · ${tHtml("阻塞")} ${count("blocked")}</span></div>
       <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div></div>
     </div>
@@ -331,7 +340,7 @@ export function renderDispatchBackendPanel(): string {
   <div class="dp-seats">
     ${b.workers.map((w) => `
       <button class="dp-seat ${seatFilter === w.id ? "is-active" : ""}" data-dp-seat="${escapeHtml(w.id)}" type="button" title="${tHtml("点击按席位筛选")}">
-        <span class="dp-avatar" style="background:${escapeHtml(w.color || "#64748B")}">${escapeHtml([...w.name][0] ?? "?")}</span>
+        <span class="dp-avatar" style="background:${safeSeatColor(w.color)}">${escapeHtml([...w.name][0] ?? "?")}</span>
         <span class="dp-seat-main"><strong>${escapeHtml(w.name)}${w.role === "boss" ? tHtml(" · 拍板") : ""}</strong>
         <em>${escapeHtml(w.specialty || w.kind)} · ${escapeHtml(w.kind)}</em></span>
         <span class="dp-seat-load">${loadLabel(w)}<i class="dp-dot is-${escapeHtml(w.status)}"></i></span>
@@ -339,7 +348,7 @@ export function renderDispatchBackendPanel(): string {
   </div>
   <div class="dp-smart">
     <input id="dp-smart" class="modal-input" maxlength="200" placeholder="${tHtml("一句话智能派单：如「做一支产品宣传视频」")}" value="${escapeHtml(smartText)}" />
-    ${recommended ? `<span class="dp-chip" style="--seat:${escapeHtml(recommended.color || "#64748B")}"><i></i>${tHtml("推荐席位 {0}", escapeHtml(recommended.name))}</span>` : ""}
+    ${recommended ? `<span class="dp-chip" style="--seat:${safeSeatColor(recommended.color)}"><i></i>${tHtml("推荐席位 {0}", escapeHtml(recommended.name))}</span>` : ""}
     <button id="dp-smart-go" class="btn primary" type="button">${tHtml("智能派单")}</button>
     <button id="dp-smart-split" class="btn" type="button">${tHtml("智能拆解")}</button>
   </div>
@@ -398,7 +407,7 @@ export function renderDispatchBackendPanel(): string {
         <span>${escapeHtml(meta.project || "—")}</span>
         ${seatChip(task)}
         <span class="dp-prio is-${escapeHtml(task.priority)}">${escapeHtml(PRIORITY_LABEL[task.priority] ?? task.priority)}</span>
-        <span>${escapeHtml(STATUS_LABEL[task.status] ?? task.status)} ${task.progress}%</span>
+        <span>${escapeHtml(STATUS_LABEL[task.status] ?? task.status)} ${safeProgress(task.progress)}%</span>
         <span class="dp-card-meta">${fmtTime(task.updatedAt)}</span>
       </div>`;
     }).join("") : `<div class="modal-hint">${tHtml("无匹配任务")}</div>`}
@@ -442,7 +451,7 @@ export function renderDispatchBackendPanel(): string {
           ${a.status === "pending_summary" ? `<button class="mini-btn" data-dp-summarize="${escapeHtml(a.id)}" type="button">${tHtml("汇总→待拍板")}</button>` : ""}
           ${a.status === "pending_decision" ? `<button class="mini-btn" data-dp-sign="${escapeHtml(a.id)}" type="button">${tHtml("签字批准")}</button><button class="mini-btn danger" data-dp-decide="${escapeHtml(a.id)}:disallowed" type="button">${tHtml("驳回")}</button><button class="mini-btn" data-dp-decide="${escapeHtml(a.id)}:revise" type="button">${tHtml("退回修改")}</button>` : ""}
           ${a.status.startsWith("pending") ? `<button class="mini-btn" data-dp-withdraw="${escapeHtml(a.id)}" type="button">${tHtml("撤回")}</button>` : ""}
-          ${a.signature ? `<span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${escapeHtml(a.signature)}" style="height:36px;max-width:160px;object-fit:contain" /></span>` : ""}
+          ${safeSignatureSrc(a.signature) ? `<span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border,#cbd5e1);border-radius:8px;padding:2px 8px"><img alt="${tHtml("姚总签字")}" src="${safeSignatureSrc(a.signature)}" referrerpolicy="no-referrer" style="height:36px;max-width:160px;object-fit:contain" /></span>` : ""}
         </div>
         ${a.status === "pending_decision" && signingApprovalId === a.id ? `
         <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">

@@ -361,46 +361,20 @@ impl SessionManager {
       let mut state = self.cue_login_state.lock().unwrap_or_else(|e| e.into_inner());
       let now = std::time::Instant::now();
       state.nonces.retain(|_, p| p.expires_at > now);
+      // nonce 必须精确匹配且未过期：无 fallback，防止本地进程注入 token 绑号。
       if let Some(ref n) = nonce {
         if let Some(p) = state.nonces.remove(n.as_str()) {
           (Some(p), Some(n.clone()))
-        } else if state.nonces.len() == 1 {
-          let only_key = state.nonces.keys().next().cloned();
-          let p = only_key.and_then(|k| state.nonces.remove(&k));
-          (p, None)
         } else {
           (None, None)
         }
-      } else if state.nonces.len() == 1 {
-        let only_key = state.nonces.keys().next().cloned();
-        let p = only_key.and_then(|k| state.nonces.remove(&k));
-        (p, None)
       } else {
         (None, None)
       }
     };
 
-    let fallback_uuid = if pending.is_none() {
-      let locked = self.inner.lock().await;
-      if let Some(w) = locked.cue_browser_waiting_uuid.clone() {
-        Some(w)
-      } else {
-        let pending_cues: Vec<String> = locked
-          .store
-          .accounts
-          .iter()
-          .filter(|a| a.provider_id.is_cue() && a.auth_state != AuthState::Authenticated)
-          .map(|a| a.uuid.clone())
-          .collect();
-        if pending_cues.len() == 1 {
-          pending_cues.into_iter().next()
-        } else {
-          None
-        }
-      }
-    } else {
-      None
-    };
+    // 无匹配 nonce 的回调一律拒绝，不再按等待中/未认证账号猜测绑定。
+    let fallback_uuid: Option<String> = None;
 
     let (target_uuid, expired, waiter) = if let Some(p) = pending {
       (

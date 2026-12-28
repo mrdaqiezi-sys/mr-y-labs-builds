@@ -111,6 +111,8 @@ pub struct AppState {
   config: ServerConfig,
   ws_clients: Mutex<HashMap<String, Vec<WsClientHandle>>>,
   next_conn_id: AtomicU64,
+  // 登录/注册限流：username -> 近 5 分钟尝试时间戳（秒）
+  auth_attempts: Mutex<HashMap<String, Vec<i64>>>,
 }
 
 impl AppState {
@@ -194,6 +196,7 @@ impl AppState {
       config,
       ws_clients: Mutex::new(HashMap::new()),
       next_conn_id: AtomicU64::new(1),
+      auth_attempts: Mutex::new(HashMap::new()),
     }))
   }
 
@@ -363,11 +366,11 @@ fn normalize_username(raw: &str) -> Result<String, Response> {
 }
 
 fn validate_password(raw: &str) -> Result<&str, Response> {
-  if raw.chars().count() < 6 || raw.len() > 256 {
+  if raw.chars().count() < 10 || raw.len() > 256 {
     return Err(json_error(
       StatusCode::BAD_REQUEST,
       "invalid_password",
-      "密码长度需在 6~256 个字符之间",
+      "密码长度需在 10~256 个字符之间",
     ));
   }
   Ok(raw)
@@ -560,7 +563,6 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Response {
     "version": env!("CARGO_PKG_VERSION"),
     "allowRegister": state.config.allow_register,
     "registrationOpen": registration_open,
-    "hasUsers": has_users,
     "requiresInviteCode": state.config.invite_code.is_some(),
   }))
   .into_response()
@@ -577,6 +579,27 @@ struct RegisterReq {
   invite_code: Option<String>,
 }
 
+
+fn auth_rate_limited(state: &AppState, username: &str) -> bool {
+  let now = chrono_now_secs();
+  if let Ok(mut map) = state.auth_attempts.lock() {
+    let v = map.entry(username.to_string()).or_default();
+    v.retain(|t| now - *t < 300);
+    if v.len() >= 10 {
+      return true;
+    }
+    v.push(now);
+  }
+  false
+}
+
+fn chrono_now_secs() -> i64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_secs() as i64)
+    .unwrap_or(0)
+}
+
 async fn register_handler(
   State(state): State<Arc<AppState>>,
   Json(req): Json<RegisterReq>,
@@ -585,6 +608,9 @@ async fn register_handler(
     Ok(u) => u,
     Err(resp) => return resp,
   };
+  if auth_rate_limited(&state, &username) {
+    return json_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "尝试过于频繁，请稍后再试");
+  }
   let password = match validate_password(&req.password) {
     Ok(p) => p.to_string(),
     Err(resp) => return resp,
@@ -686,6 +712,9 @@ async fn login_handler(
     Ok(u) => u,
     Err(resp) => return resp,
   };
+  if auth_rate_limited(&state, &username) {
+    return json_error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "尝试过于频繁，请稍后再试");
+  }
   let conn = match state.db.lock() {
     Ok(c) => c,
     Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
@@ -700,6 +729,8 @@ async fn login_handler(
     .ok()
     .flatten();
   let Some((user_id, pwd_hash)) = row else {
+    // 未知用户也做一次等价 PBKDF2，避免时序枚举用户名。
+    let _ = verify_password(&req.password, "v1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
   };
   if !verify_password(&req.password, &pwd_hash) {

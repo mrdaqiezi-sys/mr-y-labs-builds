@@ -67,7 +67,7 @@ export function loadMryAccount(): MryAccountRecord | null {
     const p = JSON.parse(raw) as MryAccountRecord;
     // Reject corrupt/hostile records: a huge iteration count would hang login.
     const iterations = Number(p?.iterations);
-    if (!p || typeof p.username !== "string" || !p.saltB64 || !p.hashB64) return null;
+    if (!p || typeof p.username !== "string" || !/^[A-Za-z0-9._@-]{3,64}$/.test(p.username) || !p.saltB64 || !p.hashB64) return null;
     if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 2_000_000) return null;
     if (unb64(p.saltB64).length < 8 || unb64(p.hashB64).length !== 32) return null;
     return { ...p, iterations };
@@ -79,7 +79,11 @@ export function loadMrySession(): MrySession | null {
     if (!raw) return null;
     const p = JSON.parse(raw) as MrySession;
     const acct = loadMryAccount();
-    return p && acct && p.username === acct.username ? p : null;
+    // 会话 30 天过期：过期/时间异常一律要求重新登录，不无限期信任 localStorage 记录。
+    const age = Date.now() - Number(p?.loggedInAtMs);
+    if (!p || !acct || p.username !== acct.username) return null;
+    if (!Number.isFinite(age) || age < 0 || age > 30 * 24 * 3600 * 1000) return null;
+    return p;
   } catch { return null; }
 }
 export function validateMryCredentials(username: string, password: string): string | null {

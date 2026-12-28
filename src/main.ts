@@ -892,7 +892,29 @@ const pdfPreviewLoadingPromises = new Map<string, Promise<{ pageCount: number; p
 let pdfWorkerConfigured = false;
 
 function isSafeExternalHttpUrl(raw: string): boolean {
-  return /^https?:\/\//i.test(raw.trim());
+  // 只允许公网 http(s)：拒绝 loopback/私网/链路本地主机，防媒体/文档 URL 做内网探测信标。
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+    if (host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return false;
+    const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (m) {
+      const [a, b] = [Number(m[1]), Number(m[2])];
+      if (a === 0 || a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+          (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeMediaUrl(raw: string): string {
+  const v = (raw || "").trim();
+  if (/^(data:|blob:)/i.test(v)) return v;
+  return isSafeExternalHttpUrl(v) ? v : "";
 }
 
 function base64ToUint8Array(dataBase64: string): Uint8Array {
@@ -1594,7 +1616,7 @@ function renderMessageMediaHtml(
     .map((m) => {
       const displayName = m.name?.trim() || t("附件");
       const safeName = escapeHtml(displayName);
-      const safeUrl = escapeHtml(m.url);
+      const safeUrl = escapeHtml(safeMediaUrl(m.url));
       const safeCache = m.localPath ? escapeHtml(m.localPath) : "";
       const safeMime = m.mimeType ? escapeHtml(m.mimeType) : "";
       const safePreview = m.textPreview ? escapeHtml(m.textPreview.slice(0, 1500)) : "";
@@ -6545,11 +6567,11 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           if (!loggedIn) {
             const mry = loadMrySession();
             if (mry) {
-              return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("Mr.Y Labs 账号：{0}（本机账号）", mry.username)}" type="button"><span class="glass-account-avatar">${escapeHtml(mry.username[0].toUpperCase())}</span><span class="glass-account-name">${escapeHtml(mry.username)}</span></button>`;
+              return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("Mr.Y Labs 账号：{0}（本机账号）", escapeHtml(mry.username))}" type="button"><span class="glass-account-avatar">${escapeHtml(mry.username[0].toUpperCase())}</span><span class="glass-account-name">${escapeHtml(mry.username)}</span></button>`;
             }
             return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册 Mr.Y Labs 账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
           }
-          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理叠号账号：{0}", acctName)}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
+          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理叠号账号：{0}", escapeHtml(acctName))}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
         })()}
         <button id="sync-btn" class="glass-icon-pill ${syncInd?.dotClass === "online" ? "active" : ""}" title="${escapeHtml(syncInd ? syncInd.tooltip : t("多端加密同步"))}" type="button">${ICON_SYNC}</button>
         ${updateState.result?.hasUpdate ? `<button id="check-update-btn" class="lg-topbar-chip active" title="${tHtml("发现新版本")}" type="button">${tHtml("更新")}</button>` : ""}
@@ -10582,7 +10604,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               shareInfo
                 ? `
               <div class="sync-qr-wrap">
-                <div class="sync-qr-box">${shareInfo.qrSvg}</div>
+                <div class="sync-qr-box"><img alt="" src="data:image/svg+xml;utf8,${encodeURIComponent(shareInfo.qrSvg)}" /></div>
                 <div class="sync-meta-grid">
                   <span class="sync-meta-label">${isRelayActive ? t("中转通道") : t("局域网地址")}</span>
                   <span class="sync-meta-val">${escapeHtml(shareInfo.address)}</span>
@@ -10636,7 +10658,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 syncModal.cloudConfigQr
                   ? `
                 <div class="sync-qr-wrap">
-                  <div class="sync-qr-box">${syncModal.cloudConfigQr.qrSvg}</div>
+                  <div class="sync-qr-box"><img alt="" src="data:image/svg+xml;utf8,${encodeURIComponent(syncModal.cloudConfigQr.qrSvg)}" /></div>
                   <div class="modal-hint">${tHtml("一次性码（不在二维码内，10 分钟有效，单独告知接收设备）")}：<strong>${escapeHtml(syncModal.cloudConfigQr.oneTimeCode)}</strong></div>
                   <div class="sync-ops-row">
                     <button id="sync-cloud-cfg-copy-btn" class="mini-btn" type="button">${tHtml("复制配置串")}</button>
@@ -10986,7 +11008,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               shareInfo
                 ? `
               <div class="sync-qr-wrap">
-                <div class="sync-qr-box">${shareInfo.qrSvg}</div>
+                <div class="sync-qr-box"><img alt="" src="data:image/svg+xml;utf8,${encodeURIComponent(shareInfo.qrSvg)}" /></div>
                 <div class="modal-hint">${tHtml("打包 {0} 个账号（含 {1} 个登录态）· 约 3 分钟内有效 · 拉取后自动失效", shareInfo.accountCount, shareInfo.cookieAccountCount)}</div>
                 <div class="sync-inline-row sync-simple-code-row">
                   <input id="sync-simple-code-out" class="modal-input" readonly value="${escapeHtml(simpleCode)}" autocomplete="off" spellcheck="false" />
@@ -14162,7 +14184,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="account-section-head"><span class="account-section-title">${tHtml("数据同步")}</span>
               <button id="mry-open-sync-btn" class="mini-btn primary-text" type="button">${tHtml("同步设置")}</button></div>
             <div class="account-section-sub">${escapeHtml(channelLabel)}</div>
-            <div class="account-section-sub">${syncSt.lastSyncAtMs ? tHtml("上次同步：{0} · {1} · {2}", new Date(syncSt.lastSyncAtMs).toLocaleString(), syncSt.lastSyncChannel, syncSt.lastSyncNote) : tHtml("尚无同步记录。同步范围：平台账号与登录态、群聊与配置（以同步设置为准）。")}</div>
+            <div class="account-section-sub">${syncSt.lastSyncAtMs ? tHtml("上次同步：{0} · {1} · {2}", new Date(syncSt.lastSyncAtMs).toLocaleString(), escapeHtml(syncSt.lastSyncChannel), escapeHtml(syncSt.lastSyncNote)) : tHtml("尚无同步记录。同步范围：平台账号与登录态、群聊与配置（以同步设置为准）。")}</div>
             ${syncSt.history.length ? `<div class="account-section-sub">${tHtml("同步证据（最近 {0} 条，本机记录，不含同步码/凭据）：", Math.min(5, syncSt.history.length))}<br/>${syncSt.history.slice(0, 5).map((h) => escapeHtml(`${new Date(h.atMs).toLocaleString()} · ${h.channel} · ${h.note}`)).join("<br/>")}</div>` : ""}
             ${channel ? `<button id="mry-sync-now-btn" class="btn primary" type="button" ${m.syncBusy ? "disabled" : ""}>${m.syncBusy ? tHtml("同步中...") : tHtml("立即同步（已配置通道）")}</button>` : ""}
           </div>
@@ -14312,7 +14334,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <span class="account-section-title">${tHtml("Pro 会员授权")}</span>
                 <span class="account-section-meta">${
                   licMode === "licensed"
-                    ? tHtml("本机已激活（{0}）", proLicenseStatus?.plan || "Pro")
+                    ? tHtml("本机已激活（{0}）", escapeHtml(proLicenseStatus?.plan || "Pro"))
                     : licMode === "locked"
                       ? tHtml("待激活")
                       : tHtml("内测可用")
@@ -14603,7 +14625,7 @@ function renderAccountRowHtml(
 
   const avatarClass = [
     "avatar",
-    acc.autoAlias ? "pending-identity" : acc.providerId,
+    acc.autoAlias ? "pending-identity" : (/^[a-z0-9_-]+$/i.test(acc.providerId) ? acc.providerId : "custom"),
   ].join(" ");
 
   const resolvedAvatarUrl = resolveAccountAvatarUrl(acc);
