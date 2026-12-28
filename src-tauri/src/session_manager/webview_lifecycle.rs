@@ -2223,7 +2223,10 @@ impl SessionManager {
           NavigationDecision::Deny
         ) && !Self::has_explicit_download_hint(&unwrapped)
         {
-          let _ = open::that_detached(unwrapped.as_str());
+          // 外部打开只允许 http/https，拒绝 file:// 与自定义协议触发本机应用。
+          if matches!(unwrapped.scheme(), "https" | "http") {
+            let _ = open::that_detached(unwrapped.as_str());
+          }
           return tauri::webview::NewWindowResponse::Deny;
         }
       }

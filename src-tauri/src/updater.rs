@@ -709,6 +709,10 @@ async fn download_to_updates_cache(
     })?;
     hasher.update(&chunk);
     downloaded = downloaded.saturating_add(chunk.len() as u64);
+    if downloaded > 512 * 1024 * 1024 {
+      let _ = std::fs::remove_file(&part_path);
+      return Err("更新包超过 512MB 上限，已中止下载".to_string());
+    }
 
     let pct = total.map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
     if last_emit.elapsed() >= std::time::Duration::from_millis(150) || (pct.is_some() && pct != last_percent) {
@@ -1191,7 +1195,7 @@ pub async fn open_external_url(app: &AppHandle, raw_url: &str) -> Result<(), Str
 }
 
 const COMMUNITY_QR_JSON_URL: &str =
-  "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/community.json";
+  "https://raw.githubusercontent.com/mrdaqiezi-sys/multi-agent-account-manager/main/community.json";
 const COMMUNITY_DISCUSSIONS_URL: &str =
   "https://github.com/ldjx7/multi-agent-account-manager/discussions";
 const COMMUNITY_TELEGRAM_URL: &str = "https://t.me/+MvesIGdQFGxiODk9";

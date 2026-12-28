@@ -205,6 +205,16 @@
     "allow-test-mcp-server",
     "allow-pick-local-attachment-files",
     "allow-stop-group-relay",
-    "allow-open-muse-network-url"
+    "allow-open-muse-network-url",
+    "allow-dispatch-sign-accept-task",
+    "allow-resolve-native-desktop-approval",
+    "allow-recall-group-message",
+    "allow-get-desktop-queue-status",
+    "allow-read-clipboard-image",
+    "allow-convert-heic-to-jpeg",
+    "allow-record-client-diagnostic-log",
+    "allow-build-diagnostic-preview",
+    "allow-export-diagnostic-bundle",
+    "allow-submit-diagnostic-report"
   ]
 }

@@ -1017,8 +1017,9 @@ async function handleServerMessage(msg) {
     const requestId = msg.requestId;
     const reqTaskId = msg.taskId;
     if (
-      (reqTaskId && cancelledTaskIds.has(reqTaskId)) ||
-      (reqTaskId && (!activeTask || activeTask.taskId !== reqTaskId || activeTask.status === "cancelled"))
+      !reqTaskId ||
+      cancelledTaskIds.has(reqTaskId) ||
+      !activeTask || activeTask.taskId !== reqTaskId || activeTask.status === "cancelled"
     ) {
       sendWs({
         type: "snapshot_result",
@@ -1611,11 +1612,13 @@ async function readGoogleCookiesForTab(tab) {
   return Array.from(dedup.values());
 }
 
+let geminiLoginArmedUntil = 0;
 async function handleGeminiBridgeRpc(msg) {
   const requestId = String(msg?.requestId || "");
   if (!requestId) return;
 
   if (msg.type === "gemini_open_login") {
+    geminiLoginArmedUntil = Date.now() + 10 * 60 * 1000;
     try {
       const targetUrl = String(
         msg.url || "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp"
@@ -1649,6 +1652,11 @@ async function handleGeminiBridgeRpc(msg) {
   }
 
   if (msg.type === "gemini_poll_login") {
+    // 只在用户刚发起 gemini_open_login 的 10 分钟窗口内回传 Cookie，防冒充桌面端直接收割。
+    if (Date.now() > geminiLoginArmedUntil) {
+      sendWs({ type: "gemini_rpc_result", requestId, ok: false, ready: false, error: "gemini login not armed" });
+      return;
+    }
     try {
       let tab = null;
       if (typeof msg.tabId === "number") {

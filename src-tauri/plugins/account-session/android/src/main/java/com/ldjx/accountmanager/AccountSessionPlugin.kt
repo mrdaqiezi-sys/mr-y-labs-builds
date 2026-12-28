@@ -1041,7 +1041,7 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
         if (parts[0] == 10 || parts[0] == 127) return true
         if (parts[0] == 192 && parts[1] == 168) return true
         if (parts[0] == 172 && parts[1] in 16..31) return true
-        if (parts[0] == 169 && parts[1] == 254) return true
+        if (parts[0] == 169 && parts[1] == 254) return true // link-local/云元数据一律视为私网拦截
         return false
     }
 
@@ -1098,6 +1098,9 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                                 output.write(buf, 0, n)
                                 digest.update(buf, 0, n)
                                 downloaded += n
+                                if (downloaded > 512L * 1024 * 1024) {
+                                    throw IllegalStateException("更新包超过 512MB 上限，已中止下载")
+                                }
                                 val pct = totalBytes?.let { ((downloaded * 100L) / it).toInt().coerceIn(0, 100) }
                                 val now = System.currentTimeMillis()
                                 if (now - lastEmitTime >= 150L || (pct != null && pct != lastEmitPercent)) {

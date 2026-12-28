@@ -171,6 +171,8 @@ struct DesktopChatSession {
   step: u8,
   allow_gui: bool,
   allow_high_risk: bool,
+  // 「本轮允许同类」只在 10 分钟内有效，过期自动恢复逐次审批。
+  allow_until_ms: i64,
 }
 
 static CHAT_DESKTOP_SESSIONS: OnceLock<Mutex<HashMap<String, DesktopChatSession>>> =
@@ -214,10 +216,19 @@ pub fn next_chat_desktop_step(chat_key: &str, max_steps: u8) -> Option<u8> {
 
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub fn get_chat_desktop_session_allows(chat_key: &str) -> (bool, bool) {
+  let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
   chat_sessions()
     .lock()
     .ok()
-    .and_then(|map| map.get(chat_key).map(|s| (s.allow_gui, s.allow_high_risk)))
+    .and_then(|map| {
+      map.get(chat_key).map(|s| {
+        if s.allow_until_ms > now {
+          (s.allow_gui, s.allow_high_risk)
+        } else {
+          (false, false)
+        }
+      })
+    })
     .unwrap_or((false, false))
 }
 
@@ -230,6 +241,7 @@ pub fn set_chat_desktop_session_allow(chat_key: &str, high_risk: bool) {
     } else {
       entry.allow_gui = true;
     }
+    entry.allow_until_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0) + 10 * 60 * 1000;
   }
 }
 
@@ -1251,6 +1263,18 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
 }
 
 pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str> {
+  // 先解析符号链接（目标不存在时解析父目录），防止父目录 symlink 绕过清单。
+  let effective: std::path::PathBuf = if let Ok(c) = std::fs::canonicalize(path) {
+    c
+  } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+    match std::fs::canonicalize(parent) {
+      Ok(cp) => cp.join(name),
+      Err(_) => path.to_path_buf(),
+    }
+  } else {
+    path.to_path_buf()
+  };
+  let path = effective.as_path();
   let components: Vec<String> = path
     .components()
     .filter_map(|c| c.as_os_str().to_str())
@@ -1296,7 +1320,23 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
         | "credentials.json"
         | "login data"
         | "cookies"
-    ) {
+        | "accounts.key"
+        | "accounts.db"
+        | "accounts.db-wal"
+        | "accounts.db-shm"
+        | "dot_oauth.json"
+        | "gemini_rotated_cookie.json"
+        | ".deferred-sync-cookies.json"
+        | "authorized_keys"
+        | ".zshrc"
+        | ".bashrc"
+        | ".bash_profile"
+        | ".profile"
+    ) || fname.ends_with(".key")
+      || fname.ends_with(".pem")
+      || fname.ends_with(".p12")
+      || fname.ends_with(".keystore")
+    {
       return Some("敏感凭据或密钥文件");
     }
     if fname == ".env"
@@ -1319,21 +1359,21 @@ pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
     // content, so they require approval like other GUI tools.
     "desktop_ui_tree"
     | "desktop_screenshot"
-    | "desktop_browser" => DesktopToolRisk::Gui,
+    | "desktop_browser" => DesktopToolRisk::HighRisk,
     "desktop_send_file" => DesktopToolRisk::HighRisk,
     "desktop_clipboard" => {
       let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
       if matches!(action, "write" | "write_image") {
         DesktopToolRisk::Gui
       } else {
-        DesktopToolRisk::Gui // 剪贴板读取需审批，不再免审批
+        DesktopToolRisk::HighRisk // 剪贴板读取须审批
       }
     }
     "desktop_file" => {
       if args.get("action").and_then(|v| v.as_str()) == Some("write") {
         DesktopToolRisk::HighRisk
       } else {
-        DesktopToolRisk::Gui // file read/list 需审批（AlwaysAsk），敏感路径另行硬拦截
+        DesktopToolRisk::HighRisk // file read/list 须审批，敏感路径另行硬拦截
       }
     }
     "desktop_shell" => DesktopToolRisk::HighRisk,
@@ -1408,14 +1448,10 @@ pub fn summarize_tool_call(name: &str, args: &Value) -> String {
       format!("后台浏览 {action}：{detail}")
     }
     "desktop_shell" => {
-      let cmd: String = args
-        .get("command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .chars()
-        .take(120)
-        .collect();
-      format!("执行终端命令：\n{cmd}")
+      let raw = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+      let cmd: String = raw.chars().take(2000).collect();
+      let suffix = if raw.chars().count() > 2000 { "\n…（命令过长已截断，请谨慎批准）" } else { "" };
+      format!("执行终端命令：\n{cmd}{suffix}")
     }
     "desktop_ui_tree" => "读取前台控件树".to_string(),
     "desktop_screenshot" => "截取屏幕".to_string(),

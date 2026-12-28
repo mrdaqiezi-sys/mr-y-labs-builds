@@ -1150,6 +1150,9 @@ fn load_local_attachments_for_mcp(
       .filter(|s| !s.is_empty())
       .ok_or_else(|| "attachment_paths 中包含空路径".to_string())?;
     let path = std::path::Path::new(raw_path);
+    if let Some(reason) = crate::desktop_tools::detect_sensitive_file_path(path) {
+      return Err(format!("附件路径命中敏感文件清单（{reason}），拒绝读取: {raw_path}"));
+    }
     if !path.is_file() {
       return Err(format!("附件文件不存在或不是普通文件: {raw_path}"));
     }

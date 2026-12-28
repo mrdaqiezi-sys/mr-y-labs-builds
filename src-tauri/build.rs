@@ -193,6 +193,16 @@ const APP_COMMANDS: &[&str] = &[
   "test_mcp_server",
   "pick_local_attachment_files",
   "stop_group_relay",
+  "dispatch_sign_accept_task",
+  "resolve_native_desktop_approval",
+  "recall_group_message",
+  "get_desktop_queue_status",
+  "read_clipboard_image",
+  "convert_heic_to_jpeg",
+  "record_client_diagnostic_log",
+  "build_diagnostic_preview",
+  "export_diagnostic_bundle",
+  "submit_diagnostic_report",
 ];
 
 fn inject_local_build_env() {
