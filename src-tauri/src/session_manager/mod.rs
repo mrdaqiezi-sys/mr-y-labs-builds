@@ -3329,33 +3329,7 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
-  fn normalized_proxy_group(store: &AccountsStoreFile, account: &AccountRecord) -> (ProviderId, String) {
-    if let Some(pool_id) = account.proxy_pool_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-      if let Some(pool) = store.proxy_pools.iter().find(|p| p.id == pool_id) {
-        let has_template = pool
-          .proxies
-          .iter()
-          .any(|p| platform::proxy_url_has_account_template(p));
-        if pool.dynamic_rotating || has_template {
-          return (account.provider_id.clone(), format!("dynamic:{}", account.uuid));
-        }
-        let node_key = account
-          .proxy_pool_node_id
-          .as_deref()
-          .map(str::trim)
-          .filter(|s| !s.is_empty())
-          .map(|s| format!("node:{s}"))
-          .unwrap_or_else(|| {
-            let total = pool.proxies.len() + pool.subscription_nodes.iter().filter(|n| n.enabled).count();
-            if total <= 1 {
-              "single".to_string()
-            } else {
-              format!("slot:{}", crate::proxy_bridge::hash_pool_node_index(&account.uuid, total))
-            }
-          });
-        return (account.provider_id.clone(), format!("pool:{pool_id}:{node_key}"));
-      }
-    }
+  fn normalized_proxy_group(_store: &AccountsStoreFile, account: &AccountRecord) -> (ProviderId, String) {
     let raw_proxy = account
       .proxy_url
       .as_deref()
