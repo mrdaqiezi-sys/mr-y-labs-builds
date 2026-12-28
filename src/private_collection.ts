@@ -207,7 +207,12 @@ async function syncDailyPick(rerender: () => void): Promise<void> {
     s.daily.push({ id: uid(), date: todayKey(), url: feed.url!, publishedAt: feed.publishedAt!, likes: feed.likes!, reposts: feed.reposts!, note: feed.note || "" });
     save(s); dailySyncState = "已同步"; rerender();
   } catch (e) {
-    dailySyncState = `同步失败：${e instanceof Error ? e.message : String(e)}`; rerender();
+    dailySyncTried = ""; // 失败后重开今日区自动重试，不卡死无反应
+    const msg = e instanceof Error ? e.message : String(e);
+    dailySyncState = /not allowed|permission|unknown command/i.test(msg)
+      ? "同步失败：当前版本未含桥接，请更新到最新版后重试"
+      : `同步失败：${msg}（点下方按钮重试）`;
+    rerender();
   }
 }
 
@@ -216,7 +221,11 @@ export function bindPrivateCollection(rerender: () => void): void {
     dailySyncTried = todayKey();
     void syncDailyPick(rerender);
   }
-  document.querySelector("#pc-daily-refresh")?.addEventListener("click", () => { void syncDailyPick(rerender); });
+  document.querySelector("#pc-daily-refresh")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true; btn.textContent = "同步中…";
+    void syncDailyPick(rerender);
+  });
   const scroller = document.querySelector<HTMLElement>("#pc-scroll");
   if (scroller && scrollPos[tab] != null) scroller.scrollTop = scrollPos[tab]!;
   const rerenderKeep = () => { if (scroller) scrollPos[tab] = scroller.scrollTop; rerender(); };
