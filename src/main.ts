@@ -218,7 +218,6 @@ import type {
   ProLicenseStatusSnapshot,
   ProviderId,
   ProviderInfo,
-  ProxyPool,
   ProxyTestResult,
   QuotaDetail,
   ScanQrResult,
@@ -226,7 +225,6 @@ import type {
   SiteAdaptersSnapshot,
   SponsorItem,
   SponsorsPayload,
-  SubscriptionNode,
   SyncImportSummary,
   ThemeMode,
   UpdateCheckResult,
@@ -376,8 +374,6 @@ type AccountDraft = {
   draft: string;
   proxyDraft: string;
   proxyViaRelayDraft?: boolean;
-  proxyPoolIdDraft: string;
-  proxyPoolNodeIdDraft: string;
   timezoneDraft: string;
   cookieDraft?: string;
   cookieImporting?: boolean;
@@ -405,20 +401,6 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
   { label: "UTC", value: "UTC" },
 ];
 
-type ProxyPoolNodeTestResult = {
-  nodeId?: string;
-  proxy: string;
-  ok: boolean;
-  latencyMs: number;
-  message: string;
-};
-
-type ProxyPoolSubLatency = {
-  ok: boolean;
-  latencyMs: number;
-  message: string;
-};
-
 type AccountProxyHealthResult = {
   providerId: ProviderId;
   uuid: string;
@@ -434,46 +416,6 @@ let proxyHealthInFlight = false;
 
 function proxyHealthKey(providerId: ProviderId, uuid: string): string {
   return `${providerId}:${uuid}`;
-}
-
-function resolvePoolNodeDisplayName(pool: ProxyPool, nodeId: string | null | undefined): string | null {
-  const clean = (nodeId ?? "").trim();
-  if (!clean) return null;
-  if (clean.startsWith("manual:")) {
-    return clean.slice("manual:".length);
-  }
-  const found = (pool.subscriptionNodes ?? []).find((n) => n.enabled && n.id === clean);
-  return found ? found.name : null;
-}
-
-function resolveAccountPoolSummary(
-  snapshot: ManagerSnapshot,
-  acc: AccountRecord
-): { poolName: string; pinnedNodeName: string | null } | null {
-  if (!acc.proxyPoolId) return null;
-  const pool = (snapshot.proxyPools ?? []).find((pl) => pl.id === acc.proxyPoolId);
-  if (!pool) return null;
-  return {
-    poolName: pool.name,
-    pinnedNodeName: resolvePoolNodeDisplayName(pool, acc.proxyPoolNodeId),
-  };
-}
-
-function resolveProxyPoolTestProviderId(
-  selected: AccountKey[],
-  fallback: ProviderId,
-  isSubTab: boolean,
-  providers: ProviderInfo[]
-): ProviderId {
-  if (selected.length > 0) {
-    const overseas = selected.find((a) => a.providerId !== "xiaodou");
-    return overseas ? overseas.providerId : selected[0].providerId;
-  }
-  if (isSubTab && fallback === "xiaodou") {
-    const overseasProvider = providers.find((p) => p.id !== "xiaodou");
-    return overseasProvider ? overseasProvider.id : fallback;
-  }
-  return fallback;
 }
 
 async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
@@ -524,40 +466,6 @@ type ModalMode =
   | ({ kind: "add"; providerId: ProviderId } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
   | { kind: "remove"; account: AccountRecord }
-  | {
-      kind: "proxy-pool";
-      poolId: string | null;
-      createOnly?: boolean;
-      nameDraft: string;
-      proxiesDraft: string;
-      timezoneDraft: string;
-      bypassTunDraft: boolean;
-      dynamicRotatingDraft: boolean;
-      allowSkipCertVerifyDraft: boolean;
-      selectedAccounts: AccountKey[];
-      sourceTab: "sub" | "manual";
-      subUrlDraft: string;
-      subFilterDraft: string;
-      subNodes: SubscriptionNode[];
-      subFetching?: boolean;
-      subError?: string;
-      subTestMap?: Record<string, ProxyPoolSubLatency>;
-      testTargetProviderId?: string;
-      testing?: boolean;
-      testResults?: ProxyPoolNodeTestResult[];
-      saving?: boolean;
-      error?: string;
-      relayEnabledDraft: boolean;
-      relayPoolIdDraft: string;
-      relayNodeIdDraft: string;
-      relayManualUrlDraft: string;
-      relayBypassTunDraft: boolean;
-      relayEnableIpv6Draft: boolean;
-      relaySaving?: boolean;
-      relayError?: string;
-      relaySavedMsg?: string;
-      ipSponsorsOpen?: boolean;
-    }
   | {
       kind: "group";
       group?: GroupChatRecord;
@@ -3725,7 +3633,7 @@ function setChatPlatformFilter(next: string): void {
 }
 
 const mobileCollapsedGroups = new Set<string>(loadStringSetStorage(MOBILE_COLLAPSED_GROUPS_KEY));
-type DesktopTab = "chats" | "contacts" | "pools" | "notes" | (string & {});
+type DesktopTab = "chats" | "contacts" | "notes" | (string & {});
 let desktopTab: DesktopTab = "chats";
 let desktopSearchQuery = "";
 let desktopQuickMenuOpen = false;
@@ -6591,7 +6499,6 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         <span class="glass-topbar-title">Mr.Y Labs</span>
         <div class="lg-topbar-nav-chips">
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
-          <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("Clash")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-today-btn" class="lg-topbar-chip ${modal.kind === "today" ? "active" : ""}" type="button" title="${tHtml("Today：今日任务 / 阻塞 / 待验收 / 日报")}">Today</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
@@ -7164,14 +7071,7 @@ function renderDesktopContactsTab(
                             const presence = resolveAccountPresence(state, acc);
                             const sidebarQuota = buildSidebarQuotaSummary(acc, presence, quotaState);
                             const isAlertSub = presence.state === "offline" || presence.state === "limited";
-                            const poolSummary = resolveAccountPoolSummary(state, acc);
-                            const poolRouteText = poolSummary
-                              ? poolSummary.pinnedNodeName
-                                ? t("Clash:{0}·{1}", poolSummary.poolName, poolSummary.pinnedNodeName)
-                                : t("Clash:{0}", poolSummary.poolName)
-                              : acc.proxyUrl
-                                ? t("独立代理")
-                                : "";
+                            const poolRouteText = acc.proxyUrl ? t("独立代理") : "";
                             const statusSub =
                               presence.state === "offline"
                                 ? (pageError ? tBackend(pageError) : t("需重登"))
@@ -7349,105 +7249,6 @@ function renderDesktopContactsTab(
   `;
 }
 
-function renderDesktopPoolsTab(state: ManagerSnapshot, query: string): string {
-  const pools = state.proxyPools ?? [];
-  const q = query.trim().toLowerCase();
-  const filtered = q
-    ? pools.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.proxies.some((x) => x.toLowerCase().includes(q)) ||
-          (p.subscriptionUrl ?? "").toLowerCase().includes(q) ||
-          (p.subscriptionNodes ?? []).some((n) => n.name.toLowerCase().includes(q)) ||
-          (p.timezone ?? "").toLowerCase().includes(q)
-      )
-    : pools;
-  const boundCountByPool = new Map<string, AccountRecord[]>();
-  for (const acc of state.accounts) {
-    if (acc.proxyPoolId) {
-      const arr = boundCountByPool.get(acc.proxyPoolId) ?? [];
-      arr.push(acc);
-      boundCountByPool.set(acc.proxyPoolId, arr);
-    }
-  }
-  const directCustomProxies = state.accounts.filter(
-    (a) =>
-      !a.proxyPoolId &&
-      a.proxyUrl &&
-      (!q ||
-        a.alias.toLowerCase().includes(q) ||
-        a.proxyUrl.toLowerCase().includes(q))
-  );
-
-  return `
-    <div class="wx-pools-col">
-      <div class="wx-pools-head-card">
-        <div>
-          <div class="wx-pools-title">${tHtml("Clash 内置代理")}</div>
-          <div class="wx-pools-sub">${tHtml("共 {0} 个 Clash 配置 · 订阅节点走 Clash 内核", pools.length)}</div>
-        </div>
-        <button id="proxy-pool-btn" class="wx-pill-btn primary" type="button">${tHtml("打开 Clash")}</button>
-      </div>
-      ${
-        filtered.length === 0
-          ? `<div class="wx-empty-col">
-               <div class="wx-empty-text">${q ? t("未找到匹配的 Clash 配置") : t("尚未导入 Clash 订阅")}</div>
-               <button class="wx-pill-btn primary" data-desktop-quick-action="proxy-pool-create" type="button">${tHtml("+ 导入 Clash 订阅")}</button>
-             </div>`
-          : `<div class="wx-pool-list">
-              ${filtered
-                .map((pool) => {
-                  const bound = boundCountByPool.get(pool.id) ?? [];
-                  const subCount = (pool.subscriptionNodes ?? []).filter((n) => n.enabled).length;
-                  const totalNodes = pool.proxies.length + subCount;
-                  return `
-                    <div class="wx-pool-card" data-edit-proxy-pool-id="${escapeHtml(pool.id)}">
-                      <div class="wx-pool-card-top">
-                        <span class="wx-pool-name">${escapeHtml(pool.name)}</span>
-                        <span class="wx-brand-tag">${tHtml("{0} 节点{1}", totalNodes, subCount > 0 ? t(" · 含订阅") : "")}</span>
-                      </div>
-                      <div class="wx-pool-meta">
-                        <span>${tHtml("时区: {0}", escapeHtml(pool.timezone || t("跟随系统")))}</span>
-                        <span>${tHtml("已绑 {0} 账号", bound.length)}</span>
-                      </div>
-                      ${
-                        bound.length > 0
-                          ? `<div class="wx-pool-accounts">${bound
-                              .slice(0, 4)
-                              .map((a) => `<span class="wx-pool-acc-chip">${escapeHtml(a.alias)}</span>`)
-                              .join("")}${bound.length > 4 ? `<span class="wx-pool-acc-chip">+${bound.length - 4}</span>` : ""}</div>`
-                          : ""
-                      }
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>`
-      }
-      ${
-        directCustomProxies.length > 0
-          ? `<div class="wx-pool-standalone">
-               <div class="wx-group-title">${tHtml("独立代理账号 ({0})", directCustomProxies.length)}</div>
-               ${directCustomProxies
-                 .map(
-                   (a) => `
-                 <div class="wx-contact-row" data-provider-id="${escapeHtml(a.providerId)}" data-switch-uuid="${escapeHtml(a.uuid)}">
-                   <div class="wx-contact-avatar"><span>${escapeHtml(computeAvatarText(a))}</span></div>
-                   <div class="wx-contact-meta">
-                     <div class="wx-contact-name">${escapeHtml(a.alias)}</div>
-                     <div class="wx-contact-sub">${escapeHtml(a.proxyUrl || "")}</div>
-                   </div>
-                 </div>
-               `
-                 )
-                 .join("")}
-             </div>`
-          : ""
-      }
-    </div>
-  `;
-}
-
 function renderDesktopNotesTab(state: ManagerSnapshot, query: string): string {
   const notes = state.notes ?? [];
   const q = query.trim().toLowerCase();
@@ -7521,7 +7322,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
   } else if (desktopTab === "notes") {
     bodyHtml = renderDesktopNotesTab(state, desktopSearchQuery);
   } else {
-    bodyHtml = renderDesktopPoolsTab(state, desktopSearchQuery);
+    bodyHtml = renderDesktopChatsTab(state, desktopSearchQuery);
   }
   const placeholder =
     extTab && extCtx
@@ -7532,15 +7333,13 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
           ? t("搜索平台、账号、代理...")
           : desktopTab === "notes"
             ? t("搜索笔记标题、正文或标签...")
-            : t("搜索 Clash 配置或节点...");
+            : t("搜索会话、AI 或群聊...");
 
   let plusTitle = t("快速新建");
   if (extTab && extCtx) {
     plusTitle = t(extTab.plusTitle(extCtx));
   } else if (desktopTab === "notes") {
     plusTitle = t("新建笔记");
-  } else if (desktopTab === "pools") {
-    plusTitle = t("新建 Clash 配置");
   } else if (desktopTab === "chats") {
     const effective = resolveEffectiveChatFilter(buildChatPlatformFilterPills(state));
     if (effective === "group") {
@@ -7792,15 +7591,7 @@ function renderDesktopDetailDrawer(
   const prov = state.providers.find((p) => p.id === acc.providerId);
   const quotaState = resolveQuotaState(acc);
   const cookieExp = formatCookieExpiry(acc);
-  const poolSummary = resolveAccountPoolSummary(state, acc);
-  const drawerHealth = proxyHealthMap.get(proxyHealthKey(acc.providerId, acc.uuid));
-  const drawerProxyText = poolSummary
-    ? drawerHealth?.routeLabel
-      ? drawerHealth.routeLabel
-      : poolSummary.pinnedNodeName
-        ? t("池 · {0} · {1} (固定)", poolSummary.poolName, poolSummary.pinnedNodeName)
-        : t("池 · {0} (自动)", poolSummary.poolName)
-    : acc.proxyUrl || t("直连网络");
+  const drawerProxyText = acc.proxyUrl || t("直连网络");
   const pinId = `acc:${acc.providerId}:${acc.uuid}`;
   const lightweight = usesNativeDirectStage(acc);
   const presence = resolveAccountPresence(state, acc);
@@ -7955,14 +7746,7 @@ function renderDesktopStageArea(
     const prov = state.providers.find((p) => p.id === activeAcc.providerId) ?? provider;
     const quotaState = resolveQuotaState(activeAcc);
     const presence = resolveAccountPresence(state, activeAcc);
-    const poolSummary = resolveAccountPoolSummary(state, activeAcc);
-    const routeLabel = poolSummary
-      ? poolSummary.pinnedNodeName
-        ? t("Clash: {0} · {1}", poolSummary.poolName, poolSummary.pinnedNodeName)
-        : t("Clash: {0}", poolSummary.poolName)
-      : activeAcc.proxyUrl
-        ? t("独立代理")
-        : "";
+    const routeLabel = activeAcc.proxyUrl ? t("独立代理") : "";
     const supportsLightweight =
       activeAcc.providerId === "xiaodou" ||
       ((activeAcc.providerId === "hark" || activeAcc.providerId === "muse") &&
@@ -10333,9 +10117,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     <button class="mini-link-btn" data-welfare-toggle-reveal="${escapeHtml(w.id)}" type="button">${isRevealed ? tHtml("隐藏") : tHtml("显示")}</button>
                     <button class="mini-link-btn" data-welfare-copy="${escapeHtml(nodeUrl)}" type="button">${tHtml("复制")}</button>
                   </div>
-                  <div class="welfare-win-actions" style="margin-top:8px">
-                    <button class="btn primary mini-test-btn" data-welfare-import-proxy="${escapeHtml(w.id)}" type="button">${tHtml("一键导入 Clash")}</button>
-                  </div>
                 `
                 : `<div class="modal-hint" style="margin:0">${tHtml("暂无节点内容，请联系管理员核对")}</div>`
             }
@@ -10940,7 +10721,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + Clash）")}</span>
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理）")}</span>
             </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("设置端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -11023,7 +10804,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + Clash）")}</span>
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理）")}</span>
             </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -11106,7 +10887,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-proxy" type="checkbox" ${modal.webdavAutoIncludeProxy ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("自动同步中包含代理与 Clash 配置")}</span>
+              <span>${tHtml("自动同步中包含代理配置")}</span>
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
@@ -11241,18 +11022,18 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </div>
           <label class="sync-relay-toggle">
             <input id="sync-full-config-toggle" type="checkbox" ${modal.includeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-            <span>${tHtml("一键全量备份 / 恢复（总开关：Cookie 登录态 + 内置大脑 + MCP + 网关 / IM + Clash + 应用设置）")}</span>
+            <span>${tHtml("一键全量备份 / 恢复（总开关：Cookie 登录态 + 内置大脑 + MCP + 网关 / IM + 代理 + 应用设置）")}</span>
           </label>
           <label class="sync-relay-toggle">
             <input id="sync-include-proxy-toggle" type="checkbox" ${(modal.includeProxy || modal.includeFullConfig) ? "checked" : ""} ${(busyAny || modal.includeFullConfig) ? "disabled" : ""} />
-            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与 Clash 配置") : tHtml("同步 / 导出时包含账号代理与 Clash 配置（默认关闭，跨设备建议关闭）")}</span>
+            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理配置") : tHtml("同步 / 导出时包含账号代理配置（默认关闭，跨设备建议关闭）")}</span>
           </label>
           ${syncAccountPickerHtml}
           ${tabBody}
           </details>
           ${
             summary
-              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个 Clash 配置", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
+              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个旧版代理配置", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
               : ""
           }
           ${modal.copyHint ? `<div class="modal-hint">${escapeHtml(tBackend(modal.copyHint))}</div>` : ""}
@@ -11503,7 +11284,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
       ${(() => {
         if (!modal.accountGuardEnabled) return "";
-        const risks = assessAccountRisks(state.accounts, state.proxyPools ?? []);
+        const risks = assessAccountRisks(state.accounts);
         if (risks.length === 0) return `<div class="modal-hint">${tHtml("代理一致性体检：未发现风险 ✓")}</div>`;
         const icon = { high: "🔴", medium: "🟡", low: "🔵" } as const;
         return `<div class="setting-field"><div class="setting-field-head"><span class="modal-desc">${tHtml("代理一致性体检（{0} 项风险）", risks.length)}</span></div>${risks.slice(0, 8).map((r) => `<div class="modal-hint">${icon[r.level]} ${escapeHtml(r.message)}</div>`).join("")}</div>`;
@@ -11711,10 +11492,23 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ${supportsProxy ? `
       <div class="setting-field">
         <div class="setting-field-head">
-          <span class="modal-desc">${tHtml("内置 Clash（订阅节点 · 多账号隔离）")}</span>
-          <button id="settings-open-proxy-pool-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开 Clash ({0})", (state.proxyPools ?? []).length)}</button>
+          <span class="modal-desc">${tHtml("全局前置线路（二级链式代理：前置线路 → 落地 IP）")}</span>
+          <button id="relay-save-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("保存前置线路")}</button>
         </div>
-        <div class="modal-hint">${tHtml("粘贴 Clash 订阅链接一键导入，节点由内置 Clash 内核运行，支持故障自动切换。")}</div>
+        <label class="modal-check-row">
+          <input id="relay-enabled-checkbox" class="setting-checkbox" type="checkbox" ${state.settings.relayProxy?.enabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("启用前置线路中转")}</span>
+        </label>
+        <input id="relay-manual-url-input" class="modal-input" maxlength="512" placeholder="${tHtml("前置代理地址 http:// / https:// / socks5://user:pass@ip:port")}" value="${escapeHtml(state.settings.relayProxy?.manualUrl ?? "")}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+        <label class="modal-check-row">
+          <input id="relay-bypass-tun-checkbox" class="setting-checkbox" type="checkbox" ${state.settings.relayProxy?.bypassTun !== false ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("绕过系统 TUN 直连前置节点（避免双层代理）")}</span>
+        </label>
+        <label class="modal-check-row">
+          <input id="relay-enable-ipv6-checkbox" class="setting-checkbox" type="checkbox" ${state.settings.relayProxy?.enableIpv6 ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("允许 IPv6")}</span>
+        </label>
+        <div class="modal-hint" id="relay-save-status">${tHtml("账号勾选「经全局前置线路中转」后，独立代理流量先经前置线路再到落地 IP，由内置 sing-box 路由。")}</div>
       </div>
       ` : ""}
       ${!isMobile ? `
@@ -12018,7 +11812,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <input id="cu-remote-control-checkbox" class="setting-checkbox" type="checkbox" ${modal.cuAllowRemoteControlDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
         <span>${tHtml("允许已同步设备远程控制本机（默认关闭，需开启端到端加密实时同步）")}</span>
       </label>`
-          : `<div class="modal-desc">${tHtml("当前同步服务暂不支持跨设备远程控制电脑；支持账号、Cookie、Clash、笔记与聊天记录同步。")}</div>`
+          : `<div class="modal-desc">${tHtml("当前同步服务暂不支持跨设备远程控制电脑；支持账号、Cookie、代理、笔记与聊天记录同步。")}</div>`
       }
       ${macPermsHtml}
       ${
@@ -12506,27 +12300,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const batchItems = isBatch
       ? parseBatchCookieItems(accountModal.batchTextDraft ?? "", accountModal.batchFiles ?? [])
       : [];
-    const pools = state.proxyPools ?? [];
-    const selectedPool = accountModal.proxyPoolIdDraft
-      ? pools.find((pl) => pl.id === accountModal.proxyPoolIdDraft) ?? null
-      : null;
-    const hasSessionTemplate = selectedPool
-      ? selectedPool.proxies.some((p) => /\{session\}|%7bsession%7d/i.test(p))
-      : /\{session\}|%7bsession%7d/i.test(modal.proxyDraft);
-    const poolNodeOptions = selectedPool
-      ? [
-          ...(selectedPool.subscriptionNodes ?? [])
-            .filter((n) => n.enabled)
-            .map((n) => ({
-              id: n.id,
-              label: `[${n.protocol.toUpperCase()}] ${n.name}`,
-            })),
-          ...selectedPool.proxies.map((p) => ({
-            id: `manual:${p}`,
-            label: t("[手动] {0}", p),
-          })),
-        ]
-      : [];
+    const hasSessionTemplate = /\{session\}|%7bsession%7d/i.test(modal.proxyDraft);
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card">
@@ -12539,37 +12313,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ` : ""}
           ${!isBatch ? `<input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />` : ""}
           ${supportsProxy ? `
-            ${pools.length > 0 ? `
-              <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（使用 Clash 或独立代理）")}</label>
-              <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
-                <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用 Clash（独立代理 / 系统直连）")}</option>
-                ${pools
-                  .map(
-                    (pl) =>
-                      `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "Clash · {0} [动态]" : "Clash · {0}", escapeHtml(pl.name))}</option>`
-                  )
-                  .join("")}
-              </select>
-            ` : ""}
-            ${
-              selectedPool
-                ? `
-                  <label class="modal-desc" for="modal-proxy-pool-node-select">${tHtml("池内指定节点（可选，默认按账号自动分散）")}</label>
-                  <div class="proxy-input-row">
-                    <select id="modal-proxy-pool-node-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
-                      <option value="" ${!accountModal.proxyPoolNodeIdDraft ? "selected" : ""}>${tHtml("自动分配（故障自动切换）")}</option>
-                      ${poolNodeOptions
-                        .map(
-                          (opt) =>
-                            `<option value="${escapeHtml(opt.id)}" ${accountModal.proxyPoolNodeIdDraft === opt.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
-                        )
-                        .join("")}
-                    </select>
-                    ${!creating && hasSessionTemplate ? `<button id="proxy-rotate-session-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyRotating ? t("切换中...") : t("换 IP")}</button>` : ""}
-                    <button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyTesting ? t("探测中...") : t("测速查IP")}</button>
-                  </div>
-                `
-                : `
                   <div class="account-proxy-label-row">
                     <label class="modal-desc" for="modal-proxy-input">${tHtml("独立代理（HTTP / HTTPS / SOCKS5，留空使用系统网络）")}</label>
                     ${renderInlineProxySponsorTabs("account_proxy")}
@@ -12591,8 +12334,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                           modal.proxyViaRelayDraft
                             ? `<div class="modal-hint">${
                                 state.settings.relayProxy?.enabled
-                                  ? tHtml("当前已启用前置线路；开启后本机无需运行 Clash / 小火箭即可完成「前置线路 → 落地 IP」双层链式访问。")
-                                  : tHtml("尚未在 Clash 中启用全局前置线路；SOCKS5 模式将自动回退经系统代理连接，也可在 Clash 配置专用前置。")
+                                  ? tHtml("当前已启用前置线路；开启后由内置 sing-box 完成「前置线路 → 落地 IP」双层链式访问。")
+                                  : tHtml("尚未启用全局前置线路；可在「设置 → 网络」配置前置线路，SOCKS5 模式将自动回退经系统代理连接。")
                               }</div>`
                             : /^\s*socks5h?:\/\//i.test(modal.proxyDraft || "")
                               ? `<div class="modal-hint">${tHtml("SOCKS5 模式默认先经系统代理连接 SOCKS5 服务器，最终出口 IP 为 SOCKS5 配置；如需指定专用前置线路，可勾选上方前置中转。")}</div>`
@@ -12601,19 +12344,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                       `
                       : ""
                   }
-                `
-            }
             ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(testRes.message)}</div>` : ""}
-            <div class="modal-hint">${
-              selectedPool
-                ? tHtml("固定节点后该账号优先走所选节点；若全部池节点挂掉则拦截直连。点击「测速查IP」可实时验证命中节点与出口 IP。")
-                : tHtml(
-                    "仅作用于内嵌页面与协议直连（外部浏览器与更新检查不走此代理）；支持 Resin 粘性模板 {0}、{1}、{2}。",
-                    "<code>{account}</code>",
-                    "<code>{provider}</code>",
-                    "<code>{short_uuid}</code>"
-                  )
-            }</div>
+            <div class="modal-hint">${tHtml(
+              "仅作用于内嵌页面与协议直连（外部浏览器与更新检查不走此代理）；支持 Resin 粘性模板 {0}、{1}、{2}。",
+              "<code>{account}</code>",
+              "<code>{provider}</code>",
+              "<code>{short_uuid}</code>"
+            )}</div>
           ` : ""}
           <label class="modal-desc" for="modal-timezone-input">${tHtml("自定义时区（留空跟随系统）")}</label>
           <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
@@ -13530,349 +13267,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认剔除")}</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-  if (modal.kind === "proxy-pool") {
-    const ppModal = modal;
-    const pools = state.proxyPools ?? [];
-    const saving = Boolean(ppModal.saving);
-    const testing = Boolean(ppModal.testing);
-    const subFetching = Boolean(ppModal.subFetching);
-    const busyPool = saving || testing || subFetching;
-    const editing = Boolean(ppModal.poolId);
-    const poolAccounts = state.accounts;
-    const providerMap = new Map(state.providers.map((p) => [p.id, localizeProviderShortName(p)]));
-    const isDesktop = !isMobilePlatform(platform);
-    const activeTab = ppModal.sourceTab;
-    const testTargetProviderId =
-      ppModal.testTargetProviderId ??
-      resolveProxyPoolTestProviderId(
-        ppModal.selectedAccounts,
-        provider.id,
-        activeTab === "sub",
-        state.providers
-      );
-    const testTargetShortName =
-      testTargetProviderId === "generic"
-        ? t("通用(204)")
-        : (providerMap.get(testTargetProviderId) ?? testTargetProviderId);
-    const testTargetOptions = [
-      `<option value="generic" ${testTargetProviderId === "generic" ? "selected" : ""}>${tHtml("通用(204)")}</option>`,
-      ...state.providers
-        .filter((p) => p.id !== "external")
-        .map(
-          (p) =>
-            `<option value="${escapeHtml(p.id)}" ${testTargetProviderId === p.id ? "selected" : ""}>${escapeHtml(localizeProviderShortName(p))}</option>`
-        ),
-    ].join("");
-    const manualCount = ppModal.proxiesDraft
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter((s) => s && !s.startsWith("#")).length;
-    const filterTerms = ppModal.subFilterDraft
-      .split(/[|,，\s]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const matchesSubFilter = (name: string) =>
-      filterTerms.length === 0 || filterTerms.some((term) => name.toLowerCase().includes(term));
-    const visibleSubNodes = ppModal.subNodes.filter((n) => matchesSubFilter(n.name));
-    const enabledSubCount = ppModal.subNodes.filter((n) => n.enabled).length;
-    const hasSubLatencies = Object.keys(ppModal.subTestMap ?? {}).length > 0;
-    const renderSubLatency = (n: SubscriptionNode) => {
-      if (testing && n.enabled) {
-        return `<span class="pool-sub-latency pending">${tHtml("测速中")}</span>`;
-      }
-      const result = ppModal.subTestMap?.[n.id];
-      if (!result) return "";
-      if (result.ok) {
-        const cls = result.latencyMs < 300 ? "fast" : result.latencyMs <= 1000 ? "medium" : "slow";
-        return `<span class="pool-sub-latency ${cls}" title="${escapeHtml(result.message || `${result.latencyMs}ms`)}">${result.latencyMs}ms</span>`;
-      }
-      const shortErr = /403|451|受限|封锁|拦截/.test(result.message)
-        ? t("受限")
-        : /429|限流/.test(result.message)
-          ? t("限流")
-          : /407|鉴权/.test(result.message)
-            ? t("鉴权")
-            : /\btimeout\b(?!\s*=)|超时/i.test(result.message)
-              ? t("超时")
-              : t("失败");
-      return `<span class="pool-sub-latency err" title="${escapeHtml(result.message)}">${shortErr}</span>`;
-    };
-
-    const relayPool = ppModal.relayPoolIdDraft
-      ? pools.find((p) => p.id === ppModal.relayPoolIdDraft) ?? null
-      : null;
-    const relayPoolNodeOpts = relayPool
-      ? [
-          ...(relayPool.subscriptionNodes ?? [])
-            .filter((n) => n.enabled)
-            .map((n) => ({
-              id: n.id,
-              label: `[${n.protocol.toUpperCase()}] ${n.name}`,
-            })),
-          ...relayPool.proxies.map((p) => ({
-            id: `manual:${p}`,
-            label: t("[手动] {0}", p),
-          })),
-        ]
-      : [];
-    const relayBusy = Boolean(ppModal.relaySaving);
-
-    return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card proxy-pool-modal">
-          <div class="proxy-pool-modal-head">
-            <div class="modal-title">${ppModal.createOnly ? tHtml("新建 Clash 配置") : tHtml("Clash（内置 · 多账号绑定）")}</div>
-            <button id="proxy-pool-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${saving ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
-          </div>
-          ${
-            isDesktop
-              ? `
-                <div class="relay-proxy-card">
-                  <div class="relay-proxy-head">
-                    <label class="relay-proxy-title-row">
-                      <input id="relay-enabled-checkbox" type="checkbox" ${ppModal.relayEnabledDraft ? "checked" : ""} ${relayBusy ? "disabled" : ""} />
-                      <span>${tHtml("全局前置线路代理（二级中转，免开本机系统代理）")}</span>
-                    </label>
-                    <button id="relay-save-btn" class="btn mini-test-btn" type="button" ${relayBusy ? "disabled" : ""}>${relayBusy ? t("保存中...") : t("保存前置线路")}</button>
-                  </div>
-                  <div class="relay-proxy-grid">
-                    <div>
-                      <label class="modal-desc" for="relay-pool-select">${tHtml("选择中转 Clash 配置或手填节点")}</label>
-                      <select id="relay-pool-select" class="modal-input modal-select" ${relayBusy ? "disabled" : ""}>
-                        <option value="" ${!relayPool ? "selected" : ""}>${tHtml("手填节点地址")}</option>
-                        ${pools
-                          .map(
-                            (p) =>
-                              `<option value="${escapeHtml(p.id)}" ${ppModal.relayPoolIdDraft === p.id ? "selected" : ""}>${tHtml("Clash · {0}", escapeHtml(p.name))}</option>`
-                          )
-                          .join("")}
-                      </select>
-                    </div>
-                    ${
-                      relayPool
-                        ? `
-                          <div>
-                            <label class="modal-desc" for="relay-node-select">${tHtml("前置池内节点（可选）")}</label>
-                            <select id="relay-node-select" class="modal-input modal-select" ${relayBusy ? "disabled" : ""}>
-                              <option value="" ${!ppModal.relayNodeIdDraft ? "selected" : ""}>${tHtml("自动选择池内首个可用节点")}</option>
-                              ${relayPoolNodeOpts
-                                .map(
-                                  (opt) =>
-                                    `<option value="${escapeHtml(opt.id)}" ${ppModal.relayNodeIdDraft === opt.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`
-                                )
-                                .join("")}
-                            </select>
-                          </div>
-                        `
-                        : `
-                          <div>
-                            <label class="modal-desc" for="relay-manual-url-input">${tHtml("手填节点地址")}</label>
-                            <input id="relay-manual-url-input" class="modal-input" maxlength="512" placeholder="http:// / https:// / socks5://..." value="${escapeHtml(ppModal.relayManualUrlDraft)}" autocomplete="off" spellcheck="false" ${relayBusy ? "disabled" : ""} />
-                          </div>
-                        `
-                    }
-                  </div>
-                  <label class="pool-bypass-tun-row" style="margin-top:0">
-                    <input id="relay-bypass-tun-checkbox" type="checkbox" ${ppModal.relayBypassTunDraft ? "checked" : ""} ${relayBusy ? "disabled" : ""} />
-                    <span>${tHtml("绕过系统 TUN 直连节点（避免与小火箭/Clash 双层代理）")}</span>
-                  </label>
-                  <label class="pool-bypass-tun-row" style="margin-top:0">
-                    <input id="relay-enable-ipv6-checkbox" type="checkbox" ${ppModal.relayEnableIpv6Draft ? "checked" : ""} ${relayBusy ? "disabled" : ""} />
-                    <span>${tHtml("开启 IPv6 双栈支持（允许节点与 DNS 解析 IPv6）")}</span>
-                  </label>
-                  ${ppModal.relayError ? `<div class="update-error-box" role="alert">${escapeHtml(tBackend(ppModal.relayError))}</div>` : ""}
-                  ${ppModal.relaySavedMsg ? `<div class="relay-proxy-status">${escapeHtml(tBackend(ppModal.relaySavedMsg))}</div>` : ""}
-                </div>
-              `
-              : ""
-          }
-          ${
-            !ppModal.createOnly && pools.length > 0
-              ? `
-                <div class="pool-tabs-row">
-                  ${pools
-                    .map((p) => {
-                      const cnt = p.proxies.length + (p.subscriptionNodes ?? []).filter((n) => n.enabled).length;
-                      return `<button class="pool-tab-btn ${ppModal.poolId === p.id ? "active" : ""}" data-select-pool="${escapeHtml(p.id)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(p.name)} <span>(${cnt})</span></button>`;
-                    })
-                    .join("")}
-                  <button id="pool-new-tab-btn" class="pool-tab-btn ${!ppModal.poolId ? "active" : ""}" type="button" ${saving ? "disabled" : ""}>${tHtml("+ 新建池")}</button>
-                </div>
-              `
-              : ""
-          }
-          <div class="proxy-pool-grid">
-            <div class="proxy-pool-col">
-              <label class="modal-desc" for="pool-name-input">${tHtml("Clash 配置名称")}</label>
-              <input id="pool-name-input" class="modal-input" maxlength="40" placeholder="${tHtml("例如：美西住宅池")}" value="${escapeHtml(ppModal.nameDraft)}" ${saving ? "disabled" : ""} />
-              <div class="pool-source-box">
-                <div class="pool-source-header">
-                  <div class="pool-source-tabs" role="tablist">
-                    <button class="pool-source-tab ${activeTab === "sub" ? "active" : ""}" data-pool-source-tab="sub" type="button" role="tab" aria-selected="${activeTab === "sub"}" ${busyPool ? "disabled" : ""}>${tHtml("订阅节点")} <span>(${enabledSubCount})</span></button>
-                    <button class="pool-source-tab ${activeTab === "manual" ? "active" : ""}" data-pool-source-tab="manual" type="button" role="tab" aria-selected="${activeTab === "manual"}" ${busyPool ? "disabled" : ""}>${tHtml("手动节点")} <span id="pool-manual-count">(${manualCount})</span></button>
-                  </div>
-                  ${renderInlineProxySponsorTabs("proxy_pool")}
-                  <div class="pool-source-actions">
-                    <select id="pool-test-target-select" class="mini-select" title="${escapeHtml(t("选择测速目标平台"))}" ${busyPool ? "disabled" : ""}>${testTargetOptions}</select>
-                    <button id="pool-test-btn" class="btn mini-test-btn" type="button" title="${escapeHtml(t("按「{0}」入口真实测速", testTargetShortName))}" ${busyPool ? "disabled" : ""}>${testing ? t("测速中...") : t("测速")}</button>
-                  </div>
-                </div>
-                ${renderInlineProxySponsorStrip("proxy_pool")}
-                ${
-                  activeTab === "sub"
-                    ? `
-                      <div class="sync-inline-row">
-                        <input id="pool-sub-url-input" class="modal-input" type="password" maxlength="2048" placeholder="${tHtml("粘贴订阅链接（Clash YAML / Base64 / vmess·vless·trojan·ss 链接，含凭据已遮罩）")}" value="${escapeHtml(ppModal.subUrlDraft)}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""} />
-                        <button id="pool-sub-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${subFetching ? t("解析中...") : t("拉取解析")}</button>
-                        <button id="pool-sub-oneclick-btn" class="btn primary mini-test-btn" type="button" title="${tHtml("拉取订阅→启用节点→保存 Clash 配置→绑定账号→测速，一步完成")}" ${busyPool ? "disabled" : ""}>${tHtml("一键导入并启用")}</button>
-                      </div>
-                      ${
-                        ppModal.subError
-                          ? `<div class="update-error-box pool-sub-error" role="alert">${escapeHtml(tBackend(ppModal.subError))}</div>`
-                          : ""
-                      }
-                      ${
-                        ppModal.subNodes.length > 0
-                          ? `
-                            <div class="sync-inline-row pool-sub-filter-row">
-                              <input id="pool-sub-filter-input" class="modal-input" maxlength="80" placeholder="${tHtml("按地区/关键词过滤，如：美国|日本|新加坡")}" value="${escapeHtml(ppModal.subFilterDraft)}" ${busyPool ? "disabled" : ""} />
-                              <button id="pool-sub-select-matched-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("仅选匹配")}</button>
-                              <button id="pool-sub-select-all-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("绑定全部平台账号")}</button>
-                              <button id="pool-sub-clear-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("清空")}</button>
-                              ${hasSubLatencies ? `<button id="pool-sub-keep-ok-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("仅留可用")}</button><button id="pool-sub-sort-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("按延迟")}</button>` : ""}
-                            </div>
-                            <div class="pool-sub-list">
-                              ${
-                                visibleSubNodes.length === 0
-                                  ? `<div class="modal-hint">${tHtml("无匹配「{0}」的节点", escapeHtml(ppModal.subFilterDraft))}</div>`
-                                  : visibleSubNodes
-                                      .map(
-                                        (n) => `
-                                      <label class="pool-sub-item ${n.enabled ? "checked" : ""}">
-                                        <input type="checkbox" data-sub-node-id="${escapeHtml(n.id)}" ${n.enabled ? "checked" : ""} ${busyPool ? "disabled" : ""} />
-                                        <span class="pool-proto-tag">${escapeHtml(n.protocol.toUpperCase())}</span>${n.clashProxy ? `<span class="pool-proto-tag" title="${tHtml("Clash 内核原生运行")}">CLASH</span>` : ""}
-                                        <span class="pool-sub-name" title="${escapeHtml(`${n.server}:${n.port}`)}">${escapeHtml(n.name)}</span>
-                                        ${renderSubLatency(n)}
-                                        ${(() => { const r = ppModal.subTestMap?.[n.id]; return r && !r.ok ? `<span class="pool-sub-error-reason" style="flex-basis:100%;font-size:11px;color:#f87171;word-break:break-all">${escapeHtml(r.message)}</span>` : ""; })()}
-                                      </label>
-                                    `
-                                      )
-                                      .join("")
-                              }
-                            </div>
-                          `
-                          : `<div class="modal-hint">${tHtml("支持 vmess / vless / ss / trojan / hysteria2 / tuic / anytls。仅监听本机随机端口供绑定账号使用，不改系统代理。")}</div>`}
-                      ${ppModal.subNodes.some((n) => Boolean((n.outbound as { tls?: { insecure?: boolean } } | null)?.tls?.insecure)) ? `<div class="update-error-box" role="alert">${tHtml("警告：部分节点要求 skip-cert-verify（跳过证书校验）。默认忽略、仍校验证书；开启下方「允许跳过证书校验」开关后才生效。")}</div>` : ""}
-                    `
-                    : `
-                      <textarea id="pool-proxies-input" class="modal-input pool-textarea" rows="4" placeholder="http://{account}:TOKEN@127.0.0.1:2260&#10;https://user:pass@proxy.example.com:8443&#10;http://127.0.0.1:17891-17895&#10;socks5://user:pass@1.2.3.4:1080" spellcheck="false" ${saving ? "disabled" : ""}>${escapeHtml(ppModal.proxiesDraft)}</textarea>
-                      <div class="modal-hint">${tHtml("支持纯动态入口（如 socks5://user:pass@host:1000）及模板占位符：{0}（按账号粘性会话，可一键换 IP）、{1}（按连接随机换 IP）", "<code>{session}</code>", "<code>{rand}</code>")}</div>
-                      ${
-                        ppModal.testResults && ppModal.testResults.length > 0
-                          ? `<div class="pool-test-list">
-                              ${ppModal.testResults
-                                .map(
-                                  (r) =>
-                                    `<div class="pool-test-item ${r.ok ? "ok" : "err"}"><span class="pool-test-url">${escapeHtml(r.proxy)}</span><span>${r.ok ? `${r.latencyMs}ms` : escapeHtml(r.message)}</span></div>`
-                                )
-                                .join("")}
-                            </div>`
-                          : ""
-                      }
-                    `
-                }
-              </div>
-              ${ppModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(ppModal.error))}</div>` : ""}
-              <label class="modal-desc" for="pool-timezone-input">${tHtml("联动默认时区（可选）")}</label>
-              <input id="pool-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("如 America/Los_Angeles（新绑定账号自动应用）")}" value="${escapeHtml(ppModal.timezoneDraft)}" ${saving ? "disabled" : ""} />
-              <div class="preset-chips">
-                ${TIMEZONE_PRESETS.map(
-                  (p) =>
-                    `<button class="preset-chip" data-pool-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
-                ).join("")}
-              </div>
-              ${isDesktop ? `<label class="pool-bypass-tun-row">
-                <input id="pool-bypass-tun-checkbox" type="checkbox" ${ppModal.bypassTunDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
-                <span>${tHtml("绕过系统 TUN 直连节点（避免与小火箭/Clash 双层代理）")}</span>
-              </label>` : `<label class="pool-bypass-tun-row">
-                <input id="pool-enable-ipv6-checkbox" type="checkbox" ${ppModal.relayEnableIpv6Draft ? "checked" : ""} ${saving ? "disabled" : ""} />
-                <span>${tHtml("开启 IPv6 双栈支持（允许节点与 DNS 解析 IPv6）")}</span>
-              </label>`}
-              <label class="pool-bypass-tun-row">
-                <input id="pool-dynamic-rotating-checkbox" type="checkbox" ${ppModal.dynamicRotatingDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
-                <span>${tHtml("动态轮换模式（按请求/连接自动换 IP，适配住宅动态代理；同代理保活不冲突）")}</span>
-              </label>
-              <label class="pool-bypass-tun-row">
-                <input id="pool-allow-skip-cert-checkbox" type="checkbox" ${ppModal.allowSkipCertVerifyDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
-                <span>${tHtml("允许跳过证书校验 skip-cert-verify（仅住宅/自签节点需要时开启，有中间人风险）")}</span>
-              </label>
-            </div>
-            <div class="proxy-pool-col">
-              <div class="pool-label-row">
-                <span class="modal-desc">${tHtml("接入平台账号（已选 {0} / {1}）", ppModal.selectedAccounts.length, poolAccounts.length)}</span>
-                <div class="pool-quick-actions">
-                  <button id="pool-select-all-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("绑定全部平台账号")}</button>
-                  <button id="pool-select-unassigned-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("仅未配代理")}</button>
-                  <button id="pool-clear-select-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("清空")}</button>
-                </div>
-              </div>
-              <div class="pool-account-list">
-                ${
-                  poolAccounts.length === 0
-                    ? `<div class="modal-hint">${tHtml("暂无平台账号，先添加账号再接入 Clash")}</div>`
-                    : poolAccounts
-                        .map((acc) => {
-                          const checked = ppModal.selectedAccounts.some((k) => isSameKey(k, acc));
-                          const pShort = providerMap.get(acc.providerId) ?? acc.providerId;
-                          const currentPoolObj = ppModal.poolId
-                            ? pools.find((p) => p.id === ppModal.poolId)
-                            : undefined;
-                          const pinnedName =
-                            acc.proxyPoolId === ppModal.poolId && currentPoolObj
-                              ? resolvePoolNodeDisplayName(currentPoolObj, acc.proxyPoolNodeId)
-                              : null;
-                          const otherPool =
-                            acc.proxyPoolId && acc.proxyPoolId !== ppModal.poolId
-                              ? pools.find((p) => p.id === acc.proxyPoolId)?.name
-                              : null;
-                          const badge = otherPool
-                            ? `<span class="pool-acc-tag">${tHtml("Clash:{0}", escapeHtml(otherPool))}</span>`
-                            : pinnedName
-                              ? `<span class="pool-acc-tag" title="${tHtml("已在账号设置中固定此节点")}">${tHtml("固定:{0}", escapeHtml(pinnedName))}</span>`
-                              : acc.proxyUrl
-                                ? `<span class="pool-acc-tag">${tHtml("独立代理")}</span>`
-                                : "";
-                          return `
-                            <label class="pool-account-item ${checked ? "checked" : ""}">
-                              <input type="checkbox" data-pool-account-provider="${escapeHtml(acc.providerId)}" data-pool-account-uuid="${escapeHtml(acc.uuid)}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
-                              <span class="pool-acc-tag">${escapeHtml(pShort)}</span>
-                              <span class="pool-acc-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-                              ${badge}
-                            </label>
-                          `;
-                        })
-                        .join("")
-                }
-              </div>
-              <div class="modal-hint">${tHtml(
-                "支持端口区间与 Resin 粘性会话模板：用户名可用 {0}（自动派生为 {1}）、{2}、{3}、{4}。故障时自动切换 Clash 节点，全部不可用时拦截保护不走直连。",
-                "<code>{account}</code>",
-                `<code>${tHtml("平台.账号ID")}</code>`,
-                "<code>{provider}</code>",
-                "<code>{short_uuid}</code>",
-                "<code>{alias}</code>"
-              )}</div>
-            </div>
-          </div>
-          <div class="modal-footer">
-            ${editing ? `<button id="pool-delete-btn" class="btn danger-outline left-action" type="button" ${saving ? "disabled" : ""}>${tHtml("删除此 Clash 配置")}</button>` : ""}
-            <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
-            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? t("保存中...") : t("保存并应用")}</button>
           </div>
         </div>
       </div>
@@ -15108,26 +14502,21 @@ function renderAccountRowHtml(
     !isMobile && idx < 9
       ? `<span class="shortcut-pill" title="${tHtml("快捷切号")}">${isMac ? "⌘" : "^"}${idx + 1}</span>`
       : "";
-  const boundPool = acc.proxyPoolId
-    ? (state.proxyPools ?? []).find((p) => p.id === acc.proxyPoolId)
-    : undefined;
-  const hasConfiguredProxy = Boolean(boundPool || acc.proxyUrl);
+  const hasConfiguredProxy = Boolean(acc.proxyUrl);
   const health = proxyHealthMap.get(proxyHealthKey(acc.providerId, acc.uuid));
   let proxyBadgeHtml = "";
   if (supportsProxy) {
     if (!hasConfiguredProxy) {
       proxyBadgeHtml = `<span class="proxy-status-icon is-system" title="${tHtml("未配置独立代理（使用系统网络）")}">${ICON_PROXY_STATUS}</span>`;
     } else if (!health) {
-      const label = boundPool ? t("Clash「{0}」检测中…", boundPool.name) : t("独立代理检测中… ({0})", acc.proxyUrl);
+      const label = t("独立代理检测中… ({0})", acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-pending" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     } else if (health.ok) {
       const msText = typeof health.latencyMs === "number" ? `${health.latencyMs}ms` : t("已连通");
-      const label = boundPool
-        ? `${health.message}`
-        : t("代理正常 · {0} ({1})", msText, acc.proxyUrl);
+      const label = t("代理正常 · {0} ({1})", msText, acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-ok" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     } else {
-      const label = boundPool ? health.message : t("代理异常 · {0} ({1})", health.message, acc.proxyUrl);
+      const label = t("代理异常 · {0} ({1})", health.message, acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-err" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     }
   }
@@ -15861,8 +15250,6 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
 
 function renderMobileMeTab(state: ManagerSnapshot): string {
   const hasUpdate = Boolean(updateState.result?.hasUpdate);
-  const supportsPool = supportsAccountProxy(state.platform);
-  const poolCount = (state.proxyPools ?? []).length;
   const extCount = (state.externalAgents ?? []).length;
 
   return `
@@ -16029,21 +15416,6 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-val">${state.accounts.filter((a) => BROADCAST_PROTOCOL_PROVIDERS.includes(a.providerId) && a.authState === "authenticated").length}</span>
             <span class="me-cell-arrow">›</span>
           </button>
-          ${
-            supportsPool
-              ? `
-                <button id="proxy-pool-btn" class="me-cell" type="button">
-                  <span class="me-cell-icon">${ICON_PROXY_STATUS}</span>
-                  <span class="me-cell-main">
-                    <span class="me-cell-label">${tHtml("Clash")}</span>
-                    <span class="me-cell-sub">${tHtml("内置 Clash · 订阅导入与节点测速")}</span>
-                  </span>
-                  <span class="me-cell-val">${poolCount}</span>
-                  <span class="me-cell-arrow">›</span>
-                </button>
-              `
-              : ""
-          }
         </div>
 
         ${renderMobileWelfareEntry()}
@@ -16054,7 +15426,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-icon">${ICON_SETTINGS}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("应用设置")}</span>
-              <span class="me-cell-sub">${supportsPool ? t("自动审批 · 协议直连 · Clash") : t("自动审批 · 协议直连")}</span>
+              <span class="me-cell-sub">${t("自动审批 · 协议直连")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -16881,7 +16253,7 @@ function renderExternalDirectStageCard(
         : `${ext.command} ${ext.args.join(" ")}`.trim();
   const limitBannerHtml = remoteSt.isRemote
     ? !remoteSt.allowed
-      ? `<div class="wx-limit-banner warn">${tHtml("当前同步服务暂不支持跨设备远程控制电脑（仅支持同步账号、Cookie、Clash 与聊天记录）。")}</div>`
+      ? `<div class="wx-limit-banner warn">${tHtml("当前同步服务暂不支持跨设备远程控制电脑（仅支持同步账号、Cookie、代理与聊天记录）。")}</div>`
       : !remoteSt.online
         ? `<div class="wx-limit-banner warn">${tHtml("目标电脑「{0}」当前离线，请保持电脑端叠号运行并连接官方实时同步。", escapeHtml(remoteSt.hostName))}</div>`
         : !remoteSt.remoteControlEnabled
@@ -16932,12 +16304,7 @@ function renderNativeDirectStageCard(
     state.platform === "android";
   const isAuthed = acc.authState === "authenticated";
   const cookieInfo = formatCookieExpiry(acc);
-  const boundPool = acc.proxyPoolId
-    ? (state.proxyPools ?? []).find((p) => p.id === acc.proxyPoolId)
-    : undefined;
-  const effectiveProxy = boundPool
-    ? t("Clash：{0}", boundPool.name)
-    : acc.proxyUrl ?? "";
+  const effectiveProxy = acc.proxyUrl ?? "";
   const stageAvatarUrl = resolveAccountAvatarUrl(acc);
   const avatarHtml = stageAvatarUrl
     ? `<img src="${escapeHtml(stageAvatarUrl)}" alt="" class="cue-stage-avatar-img" />`
@@ -20417,8 +19784,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       draft: "",
       proxyDraft: "",
       proxyViaRelayDraft: false,
-      proxyPoolIdDraft: "",
-      proxyPoolNodeIdDraft: "",
       timezoneDraft: "",
       cookieDraft: "",
     });
@@ -20975,11 +20340,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
       return;
     }
-    if (desktopTab === "pools") {
-      desktopQuickMenuOpen = false;
-      void openProxyPoolModal({ createNew: true });
-      return;
-    }
     if (desktopTab === "chats") {
       const effective = resolveEffectiveChatFilter(buildChatPlatformFilterPills(state));
       if (effective === "group") {
@@ -21054,20 +20414,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         });
       } else if (action === "external") {
         await openExternalAgentsModal();
-      } else if (action === "proxy-pool-create") {
-        await openProxyPoolModal({ createNew: true });
-      } else if (action === "proxy-pool") {
-        await openProxyPoolModal();
       } else if (action === "sync") {
         await openSyncModal();
       }
-    });
-  });
-
-  document.querySelectorAll<HTMLElement>("[data-edit-proxy-pool-id]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const pid = card.dataset.editProxyPoolId;
-      void openProxyPoolModal(pid ? { poolId: pid } : undefined);
     });
   });
 
@@ -21978,45 +21327,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         else set.add(winId);
         modal.revealedWinIds = Array.from(set);
         rerenderPreservingScroll();
-      });
-    });
-
-    document.querySelectorAll<HTMLButtonElement>("[data-welfare-import-proxy]").forEach((btn) => {
-      btn.addEventListener("click", async (ev) => {
-        const winId = (ev.currentTarget as HTMLButtonElement).dataset.welfareImportProxy ?? "";
-        const win = getMyWinsList().find((x) => x.id === winId);
-        if (!win) return;
-        const payload = (win.payload && typeof win.payload === "object" ? win.payload : {}) as NonNullable<LotteryWinItem["payload"]>;
-        const nodeUrl = (payload.url || win.rewardCode || "").trim();
-        if (!nodeUrl) return;
-        const isSub =
-          (payload.nodeType || payload.format || "subscription") !== "single" &&
-          /^https?:\/\//i.test(nodeUrl);
-        const relayCfg = snapshot?.settings.relayProxy;
-        const poolName = [payload.region, win.prizeName].filter(Boolean).join(" · ").slice(0, 36) || t("Clash 配置");
-        trackFeature("lottery.import_proxy");
-        await setModal({
-          kind: "proxy-pool",
-          poolId: null,
-          createOnly: true,
-          nameDraft: poolName,
-          proxiesDraft: isSub ? "" : nodeUrl,
-          timezoneDraft: "",
-          bypassTunDraft: true,
-          dynamicRotatingDraft: false,
-          allowSkipCertVerifyDraft: false,
-          selectedAccounts: [],
-          sourceTab: isSub ? "sub" : "manual",
-          subUrlDraft: isSub ? nodeUrl : "",
-          subFilterDraft: "",
-          subNodes: [],
-          relayEnabledDraft: Boolean(relayCfg?.enabled),
-          relayPoolIdDraft: relayCfg?.poolId ?? "",
-          relayNodeIdDraft: relayCfg?.nodeId ?? "",
-          relayManualUrlDraft: relayCfg?.manualUrl ?? "",
-          relayBypassTunDraft: relayCfg?.bypassTun ?? true,
-          relayEnableIpv6Draft: Boolean(relayCfg?.enableIpv6),
-        });
       });
     });
 
@@ -26109,572 +25419,27 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
-  const defaultProxyPoolSourceTab = (pool?: ProxyPool): "sub" | "manual" => {
-    if (!pool) return "sub";
-    const hasSub =
-      (pool.subscriptionNodes?.length ?? 0) > 0 || Boolean(pool.subscriptionUrl?.trim());
-    if (hasSub || pool.proxies.length === 0) return "sub";
-    return "manual";
-  };
-
-  const openProxyPoolModal = async (opts?: { createNew?: boolean; poolId?: string }) => {
-    trackFeature("modal.proxy_pool");
-    const pools = state.proxyPools ?? [];
-    const createOnly = Boolean(opts?.createNew);
-    const targetPool: ProxyPool | undefined = createOnly
-      ? undefined
-      : opts?.poolId
-        ? pools.find((p) => p.id === opts.poolId) ?? pools[0]
-        : pools[0];
-    const selectedAccounts = targetPool
-      ? state.accounts
-          .filter((a) => a.proxyPoolId === targetPool.id)
-          .map((a) => ({ providerId: a.providerId, uuid: a.uuid }))
-      : [];
-    const relayCfg = state.settings.relayProxy;
-    await setModal({
-      kind: "proxy-pool",
-      poolId: targetPool ? targetPool.id : null,
-      createOnly,
-      nameDraft: targetPool
-        ? targetPool.name
-        : pools.length === 0
-          ? t("默认 Clash")
-          : t("Clash {0}", pools.length + 1),
-      proxiesDraft: targetPool ? targetPool.proxies.join("\n") : "",
-      timezoneDraft: targetPool?.timezone ?? "",
-      bypassTunDraft: targetPool?.bypassTun ?? true,
-      dynamicRotatingDraft: Boolean(targetPool?.dynamicRotating),
-      allowSkipCertVerifyDraft: Boolean(targetPool?.allowSkipCertVerify),
-      selectedAccounts,
-      sourceTab: defaultProxyPoolSourceTab(targetPool),
-      subUrlDraft: targetPool?.subscriptionUrl ?? "",
-      subFilterDraft: targetPool?.nodeFilter ?? "",
-      subNodes: (targetPool?.subscriptionNodes ?? []).map((n) => ({ ...n })),
-      relayEnabledDraft: Boolean(relayCfg?.enabled),
-      relayPoolIdDraft: relayCfg?.poolId ?? "",
-      relayNodeIdDraft: relayCfg?.nodeId ?? "",
-      relayManualUrlDraft: relayCfg?.manualUrl ?? "",
-      relayBypassTunDraft: relayCfg?.bypassTun ?? true,
-      relayEnableIpv6Draft: Boolean(relayCfg?.enableIpv6),
-    });
-  };
-
-  document.querySelector("#proxy-pool-btn")?.addEventListener("click", () => {
-    void openProxyPoolModal();
-  });
-  document.querySelector("#settings-open-proxy-pool-btn")?.addEventListener("click", () => {
-    void openProxyPoolModal();
-  });
-
-  if (modal.kind === "proxy-pool") {
-    document.querySelector<HTMLInputElement>("#relay-enabled-checkbox")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayEnabledDraft = (ev.currentTarget as HTMLInputElement).checked;
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-      render();
-    });
-    document.querySelector<HTMLSelectElement>("#relay-pool-select")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayPoolIdDraft = (ev.currentTarget as HTMLSelectElement).value;
-      modal.relayNodeIdDraft = "";
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-      render();
-    });
-    document.querySelector<HTMLSelectElement>("#relay-node-select")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayNodeIdDraft = (ev.currentTarget as HTMLSelectElement).value;
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-    });
-    document.querySelector<HTMLInputElement>("#relay-manual-url-input")?.addEventListener("input", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayManualUrlDraft = (ev.currentTarget as HTMLInputElement).value;
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-    });
-    document.querySelector<HTMLInputElement>("#relay-bypass-tun-checkbox")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayBypassTunDraft = (ev.currentTarget as HTMLInputElement).checked;
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-    });
-    document.querySelector<HTMLInputElement>("#relay-enable-ipv6-checkbox")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
-      modal.relayEnableIpv6Draft = (ev.currentTarget as HTMLInputElement).checked;
-      modal.relayError = undefined;
-      modal.relaySavedMsg = undefined;
-    });
-    document.querySelector("#relay-save-btn")?.addEventListener("click", async () => {
-      const cur = modal;
-      if (cur.kind !== "proxy-pool" || cur.relaySaving) return;
-      cur.relaySaving = true;
-      cur.relayError = undefined;
-      cur.relaySavedMsg = undefined;
-      render();
-      try {
-        const nextState = await invoke<ManagerSnapshot>("update_relay_proxy_settings", {
-          enabled: cur.relayEnabledDraft,
-          poolId: cur.relayPoolIdDraft.trim() || null,
-          nodeId: cur.relayPoolIdDraft.trim() ? (cur.relayNodeIdDraft.trim() || null) : null,
-          manualUrl: cur.relayPoolIdDraft.trim() ? null : (cur.relayManualUrlDraft.trim() || null),
-          bypassTun: cur.relayBypassTunDraft,
-          enableIpv6: cur.relayEnableIpv6Draft,
-        });
-        snapshot = nextState;
-        if (modal === cur) {
-          cur.relaySavedMsg = t("全局前置线路已保存");
-        }
-      } catch (err) {
-        if (modal === cur) {
-          cur.relayError = String(err);
-        }
-      } finally {
-        cur.relaySaving = false;
-        if (modal === cur) {
-          render();
-        }
-      }
-    });
-
-    document.querySelectorAll<HTMLButtonElement>("[data-select-pool]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (modal.kind !== "proxy-pool" || modal.saving || modal.subFetching) return;
-        const pid = btn.dataset.selectPool;
-        const found = (state.proxyPools ?? []).find((p) => p.id === pid);
-        if (!found) return;
-        modal = {
-          kind: "proxy-pool",
-          poolId: found.id,
-          nameDraft: found.name,
-          proxiesDraft: found.proxies.join("\n"),
-          timezoneDraft: found.timezone ?? "",
-          bypassTunDraft: found.bypassTun ?? true,
-          dynamicRotatingDraft: Boolean(found.dynamicRotating),
-          allowSkipCertVerifyDraft: Boolean(found.allowSkipCertVerify),
-          selectedAccounts: state.accounts
-            .filter((a) => a.proxyPoolId === found.id)
-            .map((a) => ({ providerId: a.providerId, uuid: a.uuid })),
-          sourceTab: defaultProxyPoolSourceTab(found),
-          subUrlDraft: found.subscriptionUrl ?? "",
-          subFilterDraft: found.nodeFilter ?? "",
-          subNodes: (found.subscriptionNodes ?? []).map((n) => ({ ...n })),
-          relayEnabledDraft: modal.relayEnabledDraft,
-          relayPoolIdDraft: modal.relayPoolIdDraft,
-          relayNodeIdDraft: modal.relayNodeIdDraft,
-          relayManualUrlDraft: modal.relayManualUrlDraft,
-          relayBypassTunDraft: modal.relayBypassTunDraft,
-          relayEnableIpv6Draft: modal.relayEnableIpv6Draft,
-          relaySavedMsg: modal.relaySavedMsg,
-        };
-        render();
-      });
-    });
-
-    document.querySelector("#pool-new-tab-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool" || modal.saving || modal.subFetching) return;
-      modal = {
-        kind: "proxy-pool",
+  document.querySelector("#relay-save-btn")?.addEventListener("click", async () => {
+    const enabled = document.querySelector<HTMLInputElement>("#relay-enabled-checkbox")?.checked ?? false;
+    const manualUrl = document.querySelector<HTMLInputElement>("#relay-manual-url-input")?.value.trim() || null;
+    const bypassTun = document.querySelector<HTMLInputElement>("#relay-bypass-tun-checkbox")?.checked ?? true;
+    const enableIpv6 = document.querySelector<HTMLInputElement>("#relay-enable-ipv6-checkbox")?.checked ?? false;
+    const statusEl = document.querySelector<HTMLElement>("#relay-save-status");
+    try {
+      const nextState = await invoke<ManagerSnapshot>("update_relay_proxy_settings", {
+        enabled,
         poolId: null,
-        createOnly: false,
-        nameDraft: t("Clash {0}", (state.proxyPools ?? []).length + 1),
-        proxiesDraft: "",
-        timezoneDraft: "",
-        bypassTunDraft: true,
-        dynamicRotatingDraft: false,
-        allowSkipCertVerifyDraft: false,
-        selectedAccounts: [],
-        sourceTab: defaultProxyPoolSourceTab(),
-        subUrlDraft: "",
-        subFilterDraft: "",
-        subNodes: [],
-        relayEnabledDraft: modal.relayEnabledDraft,
-        relayPoolIdDraft: modal.relayPoolIdDraft,
-        relayNodeIdDraft: modal.relayNodeIdDraft,
-        relayManualUrlDraft: modal.relayManualUrlDraft,
-        relayBypassTunDraft: modal.relayBypassTunDraft,
-        relayEnableIpv6Draft: modal.relayEnableIpv6Draft,
-        relaySavedMsg: modal.relaySavedMsg,
-      };
-      render();
-    });
-
-    document.querySelectorAll<HTMLButtonElement>("[data-pool-source-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (modal.kind !== "proxy-pool" || modal.saving || modal.testing || modal.subFetching) {
-          return;
-        }
-        const tab = btn.dataset.poolSourceTab === "manual" ? "manual" : "sub";
-        if (modal.sourceTab === tab) return;
-        modal.sourceTab = tab;
-        modal.error = undefined;
-        render();
+        nodeId: null,
+        manualUrl,
+        bypassTun,
+        enableIpv6,
       });
-    });
-
-    document.querySelector<HTMLInputElement>("#pool-sub-url-input")?.addEventListener("input", (ev) => {
-      if (modal.kind === "proxy-pool") {
-        modal.subUrlDraft = (ev.currentTarget as HTMLInputElement).value;
-        modal.subError = undefined;
-        modal.error = undefined;
-      }
-    });
-    document.querySelector<HTMLInputElement>("#pool-sub-filter-input")?.addEventListener("input", (ev) => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.subFilterDraft = (ev.currentTarget as HTMLInputElement).value;
-      render();
-    });
-    document.querySelector("#pool-sub-fetch-btn")?.addEventListener("click", async () => {
-      const cur = modal;
-      if (cur.kind !== "proxy-pool" || cur.subFetching || cur.saving || cur.testing) return;
-      const source = cur.subUrlDraft.trim();
-      if (!source) {
-        cur.subError = t("请先输入订阅链接或分享节点内容");
-        render();
-        return;
-      }
-      cur.subFetching = true;
-      cur.subError = undefined;
-      cur.error = undefined;
-      render();
-      try {
-        let timerId: ReturnType<typeof setTimeout> | undefined;
-        const fetched = await Promise.race([
-          invoke<SubscriptionNode[]>("fetch_subscription_nodes", { source }),
-          new Promise<never>((_, reject) => {
-            timerId = setTimeout(
-              () => reject(new Error(t("拉取订阅超时（30秒），请检查网络或订阅链接"))),
-              30000
-            );
-          }),
-        ]).finally(() => {
-          if (timerId !== undefined) clearTimeout(timerId);
-        });
-        const terms = cur.subFilterDraft
-          .split(/[|,，\s]+/)
-          .map((s) => s.trim().toLowerCase())
-          .filter(Boolean);
-        const mapped = fetched.map((n, idx) => ({
-          ...n,
-          enabled:
-            terms.length > 0
-              ? terms.some((t) => n.name.toLowerCase().includes(t))
-              : idx < 40,
-        }));
-        if (modal === cur) {
-          cur.subNodes = mapped;
-          cur.subTestMap = undefined;
-        }
-      } catch (err) {
-        if (modal === cur) cur.subError = String(err);
-      } finally {
-        if (modal === cur) {
-          cur.subFetching = false;
-          render();
-        }
-      }
-    });
-    document.querySelector("#pool-sub-oneclick-btn")?.addEventListener("click", async () => {
-      const cur = modal;
-      if (cur.kind !== "proxy-pool" || cur.subFetching || cur.saving || cur.testing) return;
-      const source = cur.subUrlDraft.trim();
-      if (!source) { cur.subError = t("请先粘贴订阅链接"); render(); return; }
-      cur.subFetching = true; cur.subError = undefined; cur.error = undefined; render();
-      try {
-        const fetched = await invoke<SubscriptionNode[]>("fetch_subscription_nodes", { source });
-        const terms = cur.subFilterDraft.split(/[|,，\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
-        cur.subNodes = fetched.map((n, idx) => ({ ...n, enabled: terms.length ? terms.some((x) => n.name.toLowerCase().includes(x)) : idx < 40 }));
-        if (!cur.subNodes.some((n) => n.enabled)) cur.subNodes = cur.subNodes.map((n, i) => ({ ...n, enabled: i < 40 }));
-        if (cur.selectedAccounts.length === 0) {
-          cur.selectedAccounts = state.accounts.filter((a) => !a.proxyPoolId && !a.proxyUrl).map((a) => ({ providerId: a.providerId, uuid: a.uuid }));
-        }
-        cur.subFetching = false; cur.saving = true; render();
-        const saved = await callCommand("save_proxy_pool", {
-          id: cur.poolId, name: cur.nameDraft.trim() || t("Clash 订阅"),
-          rawProxies: cur.proxiesDraft.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
-          timezone: cur.timezoneDraft.trim() || null, accountKeys: cur.selectedAccounts,
-          subscriptionUrl: source, nodeFilter: cur.subFilterDraft.trim() || null,
-          subscriptionNodes: cur.subNodes, bypassTun: cur.bypassTunDraft,
-          dynamicRotating: cur.dynamicRotatingDraft, allowSkipCertVerify: cur.allowSkipCertVerifyDraft, enableIpv6: cur.relayEnableIpv6Draft,
-        });
-        cur.saving = false;
-        if (!saved) { cur.subError = t("节点已解析但保存 Clash 配置失败，请检查后点「保存并应用」"); render(); return; }
-        const enabledCount = cur.subNodes.filter((n) => n.enabled).length;
-        await setModal({ kind: "none" });
-        if (snapshot) { snapshot = { ...snapshot, notice: t("订阅已一键启用：{0} 个节点，绑定 {1} 个账号，正在测速…", enabledCount, cur.selectedAccounts.length) }; render(); }
-        void refreshProxyHealth(provider.id);
-      } catch (err) {
-        if (modal === cur) { cur.subFetching = false; cur.saving = false; cur.subError = String(err); render(); }
-      }
-    });
-    document.querySelector("#pool-sub-select-matched-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      const terms = modal.subFilterDraft
-        .split(/[|,，\s]+/)
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      modal.subNodes = modal.subNodes.map((n) => ({
-        ...n,
-        enabled:
-          terms.length === 0 || terms.some((t) => n.name.toLowerCase().includes(t)),
-      }));
-      render();
-    });
-    document.querySelector("#pool-sub-select-all-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.subNodes = modal.subNodes.map((n) => ({ ...n, enabled: true }));
-      render();
-    });
-    document.querySelector("#pool-sub-clear-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.subNodes = modal.subNodes.map((n) => ({ ...n, enabled: false }));
-      render();
-    });
-    document.querySelector("#pool-sub-keep-ok-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      const map = modal.subTestMap ?? {};
-      modal.subNodes = modal.subNodes.map((n) => ({
-        ...n,
-        enabled: Boolean(map[n.id]?.ok),
-      }));
-      render();
-    });
-    document.querySelector("#pool-sub-sort-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      const map = modal.subTestMap ?? {};
-      const rank = (n: SubscriptionNode) => {
-        const r = map[n.id];
-        if (!r) return Number.MAX_SAFE_INTEGER;
-        if (!r.ok) return Number.MAX_SAFE_INTEGER - 1;
-        return r.latencyMs;
-      };
-      modal.subNodes = [...modal.subNodes].sort((a, b) => rank(a) - rank(b));
-      render();
-    });
-    document.querySelectorAll<HTMLInputElement>("[data-sub-node-id]").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        if (modal.kind !== "proxy-pool") return;
-        const nid = cb.dataset.subNodeId;
-        const node = modal.subNodes.find((n) => n.id === nid);
-        if (node) {
-          node.enabled = cb.checked;
-        }
-        render();
-      });
-    });
-
-    document.querySelector<HTMLInputElement>("#pool-name-input")?.addEventListener("input", (e) => {
-      if (modal.kind === "proxy-pool") {
-        modal.nameDraft = (e.currentTarget as HTMLInputElement).value;
-      }
-    });
-    document.querySelector<HTMLTextAreaElement>("#pool-proxies-input")?.addEventListener("input", (e) => {
-      if (modal.kind === "proxy-pool") {
-        modal.proxiesDraft = (e.currentTarget as HTMLTextAreaElement).value;
-        modal.testResults = undefined;
-        const cntEl = document.querySelector("#pool-manual-count");
-        if (cntEl) {
-          const cnt = modal.proxiesDraft
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter((s) => s && !s.startsWith("#")).length;
-          cntEl.textContent = `(${cnt})`;
-        }
-      }
-    });
-    document.querySelector<HTMLInputElement>("#pool-timezone-input")?.addEventListener("input", (e) => {
-      if (modal.kind === "proxy-pool") {
-        modal.timezoneDraft = (e.currentTarget as HTMLInputElement).value;
-      }
-    });
-    document
-      .querySelector<HTMLInputElement>("#pool-bypass-tun-checkbox")
-      ?.addEventListener("change", (e) => {
-        if (modal.kind === "proxy-pool") {
-          modal.bypassTunDraft = (e.currentTarget as HTMLInputElement).checked;
-        }
-      });
-    document
-      .querySelector<HTMLInputElement>("#pool-enable-ipv6-checkbox")
-      ?.addEventListener("change", (e) => {
-        if (modal.kind === "proxy-pool") {
-          modal.relayEnableIpv6Draft = (e.currentTarget as HTMLInputElement).checked;
-        }
-      });
-    document
-      .querySelector<HTMLInputElement>("#pool-allow-skip-cert-checkbox")
-      ?.addEventListener("change", (e) => {
-        if (modal.kind === "proxy-pool") {
-          modal.allowSkipCertVerifyDraft = (e.currentTarget as HTMLInputElement).checked;
-          render();
-        }
-      });
-    document
-      .querySelector<HTMLInputElement>("#pool-dynamic-rotating-checkbox")
-      ?.addEventListener("change", (e) => {
-        if (modal.kind === "proxy-pool") {
-          modal.dynamicRotatingDraft = (e.currentTarget as HTMLInputElement).checked;
-        }
-      });
-    document.querySelectorAll<HTMLButtonElement>("[data-pool-timezone-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (modal.kind !== "proxy-pool") return;
-        modal.timezoneDraft = btn.dataset.poolTimezonePreset ?? "";
-        render();
-      });
-    });
-
-    document.querySelector("#pool-select-all-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.selectedAccounts = state.accounts.map((a) => ({
-        providerId: a.providerId,
-        uuid: a.uuid,
-      }));
-      render();
-    });
-    document.querySelector("#pool-select-unassigned-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.selectedAccounts = state.accounts
-        .filter((a) => !a.proxyPoolId && !a.proxyUrl)
-        .map((a) => ({ providerId: a.providerId, uuid: a.uuid }));
-      render();
-    });
-    document.querySelector("#pool-clear-select-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.selectedAccounts = [];
-      render();
-    });
-
-    document.querySelectorAll<HTMLInputElement>("[data-pool-account-uuid]").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        if (modal.kind !== "proxy-pool") return;
-        const uuid = cb.dataset.poolAccountUuid ?? "";
-        const pid = (cb.dataset.poolAccountProvider as ProviderId) || provider.id;
-        const key: AccountKey = { providerId: pid, uuid };
-        if (cb.checked) {
-          if (!modal.selectedAccounts.some((k) => k.providerId === key.providerId && k.uuid === key.uuid)) {
-            modal.selectedAccounts = [...modal.selectedAccounts, key];
-          }
-        } else {
-          modal.selectedAccounts = modal.selectedAccounts.filter(
-            (k) => !(k.providerId === key.providerId && k.uuid === key.uuid)
-          );
-        }
-        render();
-      });
-    });
-
-    document.querySelector<HTMLSelectElement>("#pool-test-target-select")?.addEventListener("change", (ev) => {
-      if (modal.kind !== "proxy-pool") return;
-      modal.testTargetProviderId = (ev.currentTarget as HTMLSelectElement).value || "generic";
-    });
-
-    document.querySelector("#pool-test-btn")?.addEventListener("click", async () => {
-      const cur = modal;
-      if (cur.kind !== "proxy-pool" || cur.testing || cur.subFetching) return;
-      const targetTab = cur.sourceTab;
-      if (targetTab === "sub") {
-        if (!cur.subNodes.some((n) => n.enabled)) {
-          cur.subError = t("请先勾选至少 1 个订阅节点");
-          render();
-          return;
-        }
-      } else {
-        const lines = cur.proxiesDraft
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter((s) => s && !s.startsWith("#"));
-        if (lines.length === 0) {
-          cur.error = t("请先输入至少一条代理地址");
-          render();
-          return;
-        }
-      }
-      const targetProviderId =
-        cur.testTargetProviderId ??
-        resolveProxyPoolTestProviderId(
-          cur.selectedAccounts,
-          provider.id,
-          targetTab === "sub",
-          state.providers
-        );
-      cur.testing = true;
-      cur.error = undefined;
-      if (targetTab === "sub") {
-        cur.subError = undefined;
-      }
-      render();
-      try {
-        if (targetTab === "sub") {
-          const res = await invoke<ProxyPoolNodeTestResult[]>("test_proxy_pool", {
-            providerId: targetProviderId,
-            rawProxies: [],
-            subscriptionNodes: cur.subNodes,
-            bypassTun: cur.bypassTunDraft,
-            allowSkipCertVerify: cur.allowSkipCertVerifyDraft,
-            enableIpv6: cur.relayEnableIpv6Draft,
-          });
-          if (modal === cur) {
-            const nextMap: Record<string, ProxyPoolSubLatency> = {};
-            for (const r of res) {
-              if (r.nodeId) {
-                nextMap[r.nodeId] = {
-                  ok: r.ok,
-                  latencyMs: r.latencyMs,
-                  message: r.message,
-                };
-              }
-            }
-            cur.subTestMap = nextMap;
-          }
-        } else {
-          const lines = cur.proxiesDraft.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-          const res = await invoke<ProxyPoolNodeTestResult[]>("test_proxy_pool", {
-            providerId: targetProviderId,
-            rawProxies: lines,
-            subscriptionNodes: null,
-            bypassTun: cur.bypassTunDraft,
-            allowSkipCertVerify: cur.allowSkipCertVerifyDraft,
-            enableIpv6: cur.relayEnableIpv6Draft,
-          });
-          if (modal === cur) {
-            cur.testResults = res;
-          }
-        }
-      } catch (err) {
-        if (modal === cur) {
-          if (targetTab === "sub") {
-            cur.subError = String(err);
-          } else {
-            cur.error = String(err);
-          }
-        }
-      } finally {
-        if (modal === cur) {
-          cur.testing = false;
-          render();
-          if (cur.error) {
-            document.querySelector("#modal-error-box")?.scrollIntoView({ block: "nearest" });
-          }
-        }
-      }
-    });
-
-    document.querySelector("#pool-delete-btn")?.addEventListener("click", async () => {
-      if (modal.kind !== "proxy-pool" || !modal.poolId || modal.saving) return;
-      modal.saving = true;
-      render();
-      const ok = await callCommand("delete_proxy_pool", { poolId: modal.poolId });
-      if (ok) {
-        await setModal({ kind: "none" });
-      } else if (modal.kind === "proxy-pool") {
-        modal.saving = false;
-        render();
-      }
-    });
-  }
+      snapshot = nextState;
+      if (statusEl) statusEl.textContent = t("全局前置线路已保存");
+    } catch (err) {
+      if (statusEl) statusEl.textContent = String(err);
+    }
+  });
 
   const handleSmartSwitchProvider = async (targetPid: ProviderId) => {
     if (modal.kind !== "none" || state.conflicts.length > 0) return;
@@ -26763,7 +25528,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const openAddModal = async () => {
-    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", proxyViaRelayDraft: false, proxyPoolIdDraft: "", proxyPoolNodeIdDraft: "", timezoneDraft: "", cookieDraft: "" });
+    await setModal({ kind: "add", providerId: provider.id, draft: "", proxyDraft: "", proxyViaRelayDraft: false, timezoneDraft: "", cookieDraft: "" });
   };
   document.querySelector("#add-account-btn")?.addEventListener("click", openAddModal);
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);
@@ -27821,8 +26586,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           draft: acc.autoAlias ? "" : acc.alias,
           proxyDraft: acc.proxyUrl ?? "",
           proxyViaRelayDraft: Boolean(acc.proxyViaRelay),
-          proxyPoolIdDraft: acc.proxyPoolId ?? "",
-          proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "",
           timezoneDraft: acc.timezone ?? "",
           cookieDraft: "",
           lightweightChat: Boolean(acc.lightweightChat),
@@ -28279,23 +27042,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
-  document.querySelector<HTMLSelectElement>("#modal-proxy-pool-select")?.addEventListener("change", (ev) => {
-    if (modal.kind !== "add" && modal.kind !== "rename") return;
-    modal.proxyPoolIdDraft = (ev.currentTarget as HTMLSelectElement).value;
-    modal.proxyPoolNodeIdDraft = "";
-    modal.proxyTestResult = null;
-    modal.error = undefined;
-    render();
-  });
-
-  document.querySelector<HTMLSelectElement>("#modal-proxy-pool-node-select")?.addEventListener("change", (ev) => {
-    if (modal.kind !== "add" && modal.kind !== "rename") return;
-    modal.proxyPoolNodeIdDraft = (ev.currentTarget as HTMLSelectElement).value;
-    modal.proxyTestResult = null;
-    modal.error = undefined;
-    render();
-  });
-
   document.querySelector<HTMLInputElement>("#modal-proxy-via-relay-toggle")?.addEventListener("change", (ev) => {
     if (modal.kind !== "add" && modal.kind !== "rename") return;
     modal.proxyViaRelayDraft = (ev.currentTarget as HTMLInputElement).checked;
@@ -28357,8 +27103,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         providerId: pid,
         proxyUrl: currentModal.proxyDraft.trim(),
         accountUuid: currentModal.kind === "rename" ? currentModal.account.uuid : null,
-        proxyPoolId: currentModal.proxyPoolIdDraft.trim() || null,
-        proxyPoolNodeId: currentModal.proxyPoolNodeIdDraft.trim() || null,
         proxyViaRelay: Boolean(currentModal.proxyViaRelayDraft),
       });
       if (modal === currentModal) {
@@ -30733,7 +29477,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#modal-cancel-btn")?.addEventListener("click", handleCloseModalClick);
   document.querySelector("#settings-close-x-btn")?.addEventListener("click", handleCloseModalClick);
   document.querySelector("#sync-close-x-btn")?.addEventListener("click", handleCloseModalClick);
-  document.querySelector("#proxy-pool-close-x-btn")?.addEventListener("click", handleCloseModalClick);
 
   document.querySelector("#modal-confirm-btn")?.addEventListener("click", async () => {
     const currentModal = modal;
@@ -30741,11 +29484,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (currentModal.saving) return;
       const supportsProxy = supportsAccountProxy(state.platform);
       const alias = currentModal.draft.trim();
-      const proxyPoolId = supportsProxy ? currentModal.proxyPoolIdDraft.trim() : undefined;
-      const proxyPoolNodeId =
-        supportsProxy && proxyPoolId ? currentModal.proxyPoolNodeIdDraft.trim() : undefined;
-      const proxyUrl =
-        supportsProxy && !proxyPoolId ? currentModal.proxyDraft.trim() : undefined;
+      const proxyUrl = supportsProxy ? currentModal.proxyDraft.trim() : undefined;
       const timezone = currentModal.timezoneDraft.trim();
 
       if (currentModal.kind === "add" && currentModal.batchMode) {
@@ -30767,7 +29506,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         currentModal.batchResult = null;
         currentModal.saving = true;
         render();
-        const proxyViaRelay = supportsProxy && !proxyPoolId ? Boolean(currentModal.proxyViaRelayDraft) : undefined;
+        const proxyViaRelay = supportsProxy ? Boolean(currentModal.proxyViaRelayDraft) : undefined;
         let done = false;
         try {
           const res = await invoke<BatchImportAccountsUiResult & { snapshot: ManagerSnapshot }>(
@@ -30777,8 +29516,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
               items,
               proxyUrl: proxyUrl ?? "",
               timezone,
-              proxyPoolId: proxyPoolId || undefined,
-              proxyPoolNodeId: proxyPoolNodeId || undefined,
               proxyViaRelay,
             }
           );
@@ -30814,7 +29551,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       let saved = false;
       try {
         const rawCookies = (currentModal.cookieDraft ?? "").trim();
-        const proxyViaRelay = supportsProxy && !proxyPoolId ? Boolean(currentModal.proxyViaRelayDraft) : undefined;
+        const proxyViaRelay = supportsProxy ? Boolean(currentModal.proxyViaRelayDraft) : undefined;
         saved = currentModal.kind === "add"
           ? await callCommand("add_account", {
             providerId: currentModal.providerId,
@@ -30822,8 +29559,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             proxyUrl: proxyUrl ?? "",
             timezone,
             rawCookies: rawCookies || undefined,
-            proxyPoolId: proxyPoolId || undefined,
-            proxyPoolNodeId: proxyPoolNodeId || undefined,
             proxyViaRelay,
           })
           : await callCommand("rename_account", {
@@ -30832,8 +29567,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             alias,
             proxyUrl: proxyUrl ?? "",
             timezone,
-            proxyPoolId: supportsProxy ? proxyPoolId ?? "" : undefined,
-            proxyPoolNodeId: supportsProxy ? proxyPoolNodeId ?? "" : undefined,
             proxyViaRelay,
           });
         if (
@@ -31280,43 +30013,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           name: latest.name,
           members: remaining,
         });
-      }
-    } else if (currentModal.kind === "proxy-pool") {
-      if (currentModal.saving) return;
-      const lines = currentModal.proxiesDraft
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      currentModal.error = undefined;
-      currentModal.saving = true;
-      render();
-      let saved = false;
-      try {
-        saved = await callCommand("save_proxy_pool", {
-          id: currentModal.poolId,
-          name: currentModal.nameDraft.trim(),
-          rawProxies: lines,
-          timezone: currentModal.timezoneDraft.trim() || null,
-          accountKeys: currentModal.selectedAccounts,
-          subscriptionUrl: currentModal.subUrlDraft.trim() || null,
-          nodeFilter: currentModal.subFilterDraft.trim() || null,
-          subscriptionNodes:
-            currentModal.subNodes.length > 0 ? currentModal.subNodes : null,
-          bypassTun: currentModal.bypassTunDraft,
-          dynamicRotating: currentModal.dynamicRotatingDraft,
-          allowSkipCertVerify: currentModal.allowSkipCertVerifyDraft,
-          enableIpv6: currentModal.relayEnableIpv6Draft,
-        });
-      } finally {
-        currentModal.saving = false;
-        if (modal === currentModal && !saved) {
-          render();
-          document.querySelector("#modal-error-box")?.scrollIntoView({ block: "nearest" });
-        }
-      }
-      if (saved && modal === currentModal) {
-        await setModal({ kind: "none" });
-        void refreshProxyHealth(provider.id);
       }
     } else if (currentModal.kind === "remove") {
       await setModal({ kind: "none" });
@@ -32346,7 +31042,6 @@ const INPUT_FORM_MODAL_KINDS: ReadonlySet<ModalMode["kind"]> = new Set([
   "settings",
   "custom-provider",
   "prompt-templates",
-  "proxy-pool",
   "group-knowledge",
   "note-editor",
   "welfare",
