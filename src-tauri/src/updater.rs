@@ -497,6 +497,32 @@ fn manifest_to_update_result(
   })
 }
 
+/// 拉取带签名的更新清单。latest 直链失败时（安卓上 github.com
+/// 重定向偶发失败），再试版本直链，避免退到无签名的 GitHub API
+/// 兜底后安装时报“更新清单缺少签名”。
+async fn fetch_signed_manifest(
+  app: &AppHandle,
+  user_agent: &str,
+  version_hint: Option<&str>,
+) -> Option<LatestManifest> {
+  let mut urls = vec![LATEST_MANIFEST_URL.to_string()];
+  if let Some(v) = version_hint.map(clean_version).filter(|v| !v.is_empty()) {
+    urls.push(format!(
+      "https://github.com/mrdaqiezi-sys/multi-agent-account-manager/releases/download/v{v}/latest.json"
+    ));
+  }
+  for url in urls {
+    if let Ok((200..=299, body)) =
+      fetch_text_with_status(app, &url, user_agent, Some("application/json")).await
+    {
+      if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
+        return Some(manifest);
+      }
+    }
+  }
+  None
+}
+
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
@@ -518,13 +544,9 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     }
   }
 
-  if let Ok((200..=299, body)) =
-    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
-  {
-    if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
-      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
-        return Ok(res);
-      }
+  if let Some(manifest) = fetch_signed_manifest(app, &user_agent, None).await {
+    if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+      return Ok(res);
     }
   }
 
@@ -558,6 +580,15 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
 
   let release: GithubRelease =
     serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
+  // API 兜底本身不带签名：先按 tag 版本直链补拉签名清单，
+  // 补到就走签名路径，补不到才返回无签名结果（安装时会再自愈重拉）。
+  if let Some(manifest) =
+    fetch_signed_manifest(app, &user_agent, Some(&release.tag_name)).await
+  {
+    if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+      return Ok(res);
+    }
+  }
   let latest_version = clean_version(&release.tag_name).to_string();
   let has_update = is_cross_version_upgrade_allowed(&current_version, &latest_version);
   let asset = select_github_asset(&release.assets, platform_key);
@@ -1018,10 +1049,27 @@ async fn install_windows_update(
 
 pub async fn download_and_install_update(
   app: &AppHandle,
-  req: InstallUpdateRequest,
+  mut req: InstallUpdateRequest,
 ) -> Result<InstallUpdateOutcome, String> {
-  let validated_url = validate_download_url(&req.download_url)?;
   let current_version = app.package_info().version.to_string();
+  // 缺签名自愈：检查时走了无签名兜底路径时，安装前按版本重拉
+  // 签名清单补齐字段，不直接报“缺少签名”让用户卡死。
+  if req.signature.as_deref().map(str::trim).filter(|v| !v.is_empty()).is_none() {
+    let user_agent = format!("multi-agent-account-manager/{current_version}");
+    if let Some(manifest) = fetch_signed_manifest(app, &user_agent, Some(&req.version)).await {
+      let platform_key = crate::platform::current_platform_name();
+      if clean_version(&manifest.version) == clean_version(&req.version) {
+        if let Some(asset) = manifest.platforms.get(platform_key) {
+          req.download_url = asset.url.clone();
+          req.sha256 = asset.sha256.clone();
+          req.size = asset.size;
+          req.filename = asset.filename.clone();
+          req.signature = asset.signature.clone();
+        }
+      }
+    }
+  }
+  let validated_url = validate_download_url(&req.download_url)?;
   if !is_cross_version_upgrade_allowed(&current_version, &req.version) {
     return Err("目标版本不高于当前版本，拒绝降级/重装".to_string());
   }
