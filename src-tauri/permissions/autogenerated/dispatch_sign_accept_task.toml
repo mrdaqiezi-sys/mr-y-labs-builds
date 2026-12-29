@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-sign-accept-task"
+description = "Enables the dispatch_sign_accept_task command without any pre-configured scope."
+commands.allow = ["dispatch_sign_accept_task"]
+
+[[permission]]
+identifier = "deny-dispatch-sign-accept-task"
+description = "Denies the dispatch_sign_accept_task command without any pre-configured scope."
+commands.deny = ["dispatch_sign_accept_task"]

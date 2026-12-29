@@ -312,6 +312,14 @@ impl DispatchStore {
         )
         .map_err(|e| e.to_string())?;
     }
+    // 存量库自愈：姚总席位若曾被旧版本/导入写成 worker/human 以外，
+    // 签字验收会一直报「仅姚总席位可签字验收」。启动时强制修复角色。
+    conn
+      .execute(
+        "UPDATE dispatch_workers SET role='boss',kind='human',enabled=1 WHERE id=?1",
+        params![BOSS_WORKER_ID],
+      )
+      .map_err(|e| e.to_string())?;
 
     // Bundled Space board snapshot (getboard 2026-12-24): first-open /
     // empty DB must not show all-zero board. INSERT OR IGNORE by task id,
@@ -658,7 +666,7 @@ pub fn dispatch_upsert_worker(
     .execute(
       "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at)
        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
-       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,capacity=?8,enabled=?9,updated_at=?10",
+       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,role=?7,capacity=?8,enabled=?9,updated_at=?10",
       params![id, name, input.kind, clean(input.specialty.as_deref().unwrap_or(""), 120),
               clean(input.color.as_deref().unwrap_or(""), 32), status, role,
               input.capacity.unwrap_or(3).clamp(0, 99),
@@ -1350,7 +1358,7 @@ pub fn import_board(conn: &Connection, raw: &Value, actor: &str) -> Result<Value
     match conn.execute(
       "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at)
        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)
-       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,capacity=?8,updated_at=?9",
+       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,role=?7,capacity=?8,updated_at=?9",
       params![id, clean(name, 60), kind, clean(specialty, 120),
               clean(space_str(w, &["color"]), 32), status, role, capacity, now],
     ) {
@@ -1754,6 +1762,19 @@ mod tests {
     assert_eq!(t.status, "done");
     assert_eq!(t.accept_signature, sig);
     assert_eq!(t.accept_signed_at, 123);
+  }
+
+  #[test]
+  fn boss_role_self_heals_on_migrate() {
+    // 存量库 boss 角色被写坏时，迁移/启动必须自愈，否则签字验收恒被拒。
+    let store = DispatchStore::open_memory();
+    let conn = store.conn.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute("UPDATE dispatch_workers SET role='worker',kind='agent',enabled=0 WHERE id='boss'", []).unwrap();
+    DispatchStore::migrate(&conn).unwrap();
+    let boss = get_worker(&conn, BOSS_WORKER_ID).unwrap();
+    assert_eq!(boss.role, "boss");
+    assert_eq!(boss.kind, "human");
+    assert!(boss.enabled);
   }
 
   #[test]

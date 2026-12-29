@@ -64,6 +64,10 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let notice = ""; // slip / brief / errors shown in the notice box
 let signingApprovalId = ""; // 正在签字批准的审批单 id（画布在审批区内展开）
 let signingTaskId = ""; // 正在签字验收的任务卡 id（画布在任务卡内展开）
+// 已签内容跨 rerender 保留：整页重渲染会重建 canvas，不保存就会把姚总
+// 刚签的字清掉、确认时报「请先手写签字」，看起来像无法签字验收。
+let signDraft = ""; // 当前画布 PNG data URL（落笔/抬笔时同步）
+let signError = ""; // 签字提交错误，就近显示在画布下方（顶部 notice 易被错过）
 let importText = "";
 let exportText = "";
 let smartText = "";
@@ -260,6 +264,7 @@ export function renderDispatchBackendPanel(): string {
       <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
         <div class="modal-hint">${tHtml("姚总签字验收：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字验收」；未签字不能验收通过。退回不需签字。")}</div>
         <canvas class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair"></canvas>
+        ${signError ? `<div class="modal-hint" style="color:#dc2626;margin-top:6px">${escapeHtml(signError)}</div>` : ""}
         <div class="dp-card-actions" style="margin-top:8px">
           <button class="btn primary" data-dp-sign-task-confirm="${escapeHtml(task.id)}" type="button">${tHtml("确认签字验收")}</button>
           <button class="btn dp-sign-clear" type="button">${tHtml("清除重签")}</button>
@@ -457,6 +462,7 @@ export function renderDispatchBackendPanel(): string {
         <div style="border:1px solid var(--border,#cbd5e1);border-radius:12px;padding:10px;margin:6px 0">
           <div class="modal-hint">${tHtml("姚总签字批准：请在下方手写签字（鼠标/触摸均可），签字后点「确认签字批准」；未签字不能批准。驳回/退回修改不需签字。")}</div>
           <canvas id="dp-sign-pad" class="dp-sign-canvas" width="640" height="200" style="display:block;width:100%;height:160px;background:#fff;border:1px dashed #94a3b8;border-radius:10px;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair"></canvas>
+          ${signError ? `<div class="modal-hint" style="color:#dc2626;margin-top:6px">${escapeHtml(signError)}</div>` : ""}
           <div class="dp-card-actions" style="margin-top:8px">
             <button class="btn primary" data-dp-sign-confirm="${escapeHtml(a.id)}" type="button">${tHtml("确认签字批准")}</button>
             <button class="btn dp-sign-clear" id="dp-sign-clear" type="button">${tHtml("清除重签")}</button>
@@ -741,6 +747,7 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
     btn.addEventListener("click", () => {
       signingTaskId = signingTaskId === btn.dataset.dpSignTask ? "" : (btn.dataset.dpSignTask ?? "");
       signingApprovalId = "";
+      signDraft = ""; signError = "";
       rerender();
     }));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-rework]").forEach((btn) =>
@@ -816,6 +823,7 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
     btn.addEventListener("click", () => {
       signingApprovalId = signingApprovalId === btn.dataset.dpSign ? "" : (btn.dataset.dpSign ?? "");
       signingTaskId = "";
+      signDraft = ""; signError = "";
       rerender();
     }));
   const signPad = document.querySelector<HTMLCanvasElement>(".dp-sign-canvas");
@@ -832,6 +840,13 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, rect0.width, rect0.height);
       ctx.strokeStyle = "#111827"; ctx.lineWidth = 2.6; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      // rerender 后恢复已签内容，不让整页重渲染把签字清掉。
+      if (signDraft) {
+        signDrawn = true;
+        const img = new Image();
+        img.onload = () => { ctx.drawImage(img, 0, 0, rect0.width, rect0.height); };
+        img.src = signDraft;
+      }
       let drawing = false;
       let rect = rect0; // 落笔时缓存，move 中不再 getBoundingClientRect（防布局抖动卡顿）
       let prev: { x: number; y: number } | null = null;
@@ -882,6 +897,7 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
           ctx.beginPath(); ctx.moveTo(prevMid.x, prevMid.y); ctx.lineTo(prev.x, prev.y); ctx.stroke();
         }
         drawing = false; prev = null; prevMid = null; unlockScroll();
+        if (signDrawn) { try { signDraft = signPad.toDataURL("image/png"); } catch { /* ignore */ } }
       };
       signPad.addEventListener("pointerup", stopDraw);
       signPad.addEventListener("pointercancel", stopDraw);
@@ -897,29 +913,59 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
       ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, signPad.width, signPad.height); ctx.restore();
     }
-    signDrawn = false;
+    signDrawn = false; signDraft = ""; signError = "";
   });
-  document.querySelector("#dp-sign-cancel")?.addEventListener("click", () => { signingApprovalId = ""; rerender(); });
-  document.querySelector(".dp-sign-task-cancel")?.addEventListener("click", () => { signingTaskId = ""; rerender(); });
+  document.querySelector("#dp-sign-cancel")?.addEventListener("click", () => { signingApprovalId = ""; signDraft = ""; signError = ""; rerender(); });
+  document.querySelector(".dp-sign-task-cancel")?.addEventListener("click", () => { signingTaskId = ""; signDraft = ""; signError = ""; rerender(); });
+  // 导出签字：缩到最宽 640px 再编码，避免高 DPR 大画布 PNG 超过后端
+  // 512KB 上限被拒（拒了还关画布丢签字，就是「无法签字验收」）。
+  const exportSignature = (): string => {
+    if (!signPad) return signDraft;
+    const scale = Math.min(1, 640 / Math.max(1, signPad.width));
+    if (scale >= 1) return signPad.toDataURL("image/png");
+    const out = document.createElement("canvas");
+    out.width = Math.round(signPad.width * scale);
+    out.height = Math.round(signPad.height * scale);
+    const octx = out.getContext("2d");
+    if (!octx) return signPad.toDataURL("image/png");
+    octx.fillStyle = "#ffffff"; octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(signPad, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+  };
   document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-task-confirm]").forEach((btn) =>
     btn.addEventListener("click", () => void run(async () => {
-      if (!signPad || !signDrawn) { notice = t("请先手写签字，再确认验收"); return; }
-      const signature = signPad.toDataURL("image/png");
-      signingTaskId = "";
-      await invoke("dispatch_sign_accept_task", {
-        actor: "boss", id: btn.dataset.dpSignTaskConfirm, signature,
-      });
+      if (!signDrawn && !signDraft) { signError = t("请先手写签字，再确认验收"); notice = signError; return; }
+      const signature = exportSignature();
+      signDraft = signature;
+      try {
+        await invoke("dispatch_sign_accept_task", {
+          actor: "boss", id: btn.dataset.dpSignTaskConfirm, signature,
+        });
+      } catch (e) {
+        // 失败不关画布、不丢签字，错误就近显示，改完可直接再确认。
+        signError = `${t("签字验收失败")}：${String(e)}`;
+        notice = signError;
+        return;
+      }
+      signingTaskId = ""; signDraft = ""; signError = "";
       notice = t("已签字验收，签字已留痕，任务进已完成");
     })));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-sign-confirm]").forEach((btn) =>
     btn.addEventListener("click", () => void run(async () => {
-      if (!signPad || !signDrawn) { notice = t("请先手写签字，再确认批准"); return; }
-      const signature = signPad.toDataURL("image/png");
-      signingApprovalId = "";
-      // Boss seat only; backend re-checks role + signature, UI cannot forge it.
-      await invoke("dispatch_decide_approval", {
-        actor: "boss", id: btn.dataset.dpSignConfirm, decision: "allowed", note: null, signature,
-      });
+      if (!signDrawn && !signDraft) { signError = t("请先手写签字，再确认批准"); notice = signError; return; }
+      const signature = exportSignature();
+      signDraft = signature;
+      try {
+        // Boss seat only; backend re-checks role + signature, UI cannot forge it.
+        await invoke("dispatch_decide_approval", {
+          actor: "boss", id: btn.dataset.dpSignConfirm, decision: "allowed", note: null, signature,
+        });
+      } catch (e) {
+        signError = `${t("签字批准失败")}：${String(e)}`;
+        notice = signError;
+        return;
+      }
+      signingApprovalId = ""; signDraft = ""; signError = "";
       notice = t("已签字批准，签字已留痕");
     })));
   document.querySelectorAll<HTMLButtonElement>("[data-dp-decide]").forEach((btn) =>
