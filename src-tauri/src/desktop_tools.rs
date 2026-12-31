@@ -28,6 +28,55 @@ pub fn needs_global_queue(tool_name: &str, settings: &ComputerUseSettings) -> bo
   }
 }
 
+/// W5+M7: desktop_open allowlist. Only http/https/mailto URLs, plain app
+/// names and ordinary local paths may be opened. Custom schemes, executable
+/// file associations and leading-dash targets (option injection into
+/// `open -a`) are rejected.
+pub fn validate_desktop_open_target(target: &str) -> Result<(), String> {
+  let target = target.trim();
+  if target.is_empty() {
+    return Err("打开目标不能为空".to_string());
+  }
+  if target.starts_with('-') {
+    return Err(format!("安全策略拒绝以 - 开头的打开目标: {target}"));
+  }
+  let bytes = target.as_bytes();
+  let is_drive_path = bytes.len() >= 3
+    && bytes[0].is_ascii_alphabetic()
+    && bytes[1] == b':'
+    && (bytes[2] == b'\\' || bytes[2] == b'/');
+  if !is_drive_path {
+    if let Some((scheme, _)) = target.split_once(':') {
+      let scheme_ok = !scheme.is_empty()
+        && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+          .chars()
+          .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+      if scheme_ok {
+        match scheme.to_ascii_lowercase().as_str() {
+          "http" | "https" | "mailto" => return Ok(()),
+          other => {
+            return Err(format!(
+              "安全策略拒绝打开 {other}: 协议，仅允许 http/https/mailto"
+            ))
+          }
+        }
+      }
+    }
+  }
+  let lower = target.to_ascii_lowercase();
+  let ext = lower.rsplit('.').next().unwrap_or("");
+  const BLOCKED_EXTS: &[&str] = &[
+    "lnk", "url", "hta", "exe", "bat", "cmd", "ps1", "vbs", "vbe", "js",
+    "jse", "wsf", "wsh", "scr", "msi", "com", "pif", "reg", "cpl", "jar",
+    "app", "workflow", "command", "sh", "bash", "zsh",
+  ];
+  if lower.contains('.') && BLOCKED_EXTS.contains(&ext) {
+    return Err(format!("安全策略拒绝打开可执行关联文件（.{ext}）: {target}"));
+  }
+  Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPermissionStatus {
@@ -2558,9 +2607,10 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
           .map(str::trim)
           .filter(|s| !s.is_empty())
           .ok_or_else(|| "打开目标不能为空".to_string())?;
+        validate_desktop_open_target(target)?;
         #[cfg(target_os = "macos")]
         {
-          if !target.contains("://") && !target.starts_with('/') && !target.starts_with('~') {
+          if !target.contains("://") && !target.to_ascii_lowercase().starts_with("mailto:") && !target.starts_with('/') && !target.starts_with('~') {
             let mut candidates = vec![target];
             match target {
               "微信" => candidates.push("WeChat"),
@@ -2592,7 +2642,7 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
             }
           }
         }
-        let expanded = if target.contains("://") {
+        let expanded = if target.contains("://") || target.to_ascii_lowercase().starts_with("mailto:") {
           target.to_string()
         } else {
           expand_user_path(target).to_string_lossy().to_string()
@@ -3496,6 +3546,36 @@ mod tests {
         "desktop_send_file",
       ]
     );
+  }
+
+  #[test]
+  fn desktop_open_allowlist_blocks_dangerous_targets() {
+    for ok in [
+      "https://example.com/a?b=1",
+      "http://127.0.0.1:8080",
+      "mailto:someone@example.com",
+      "微信",
+      "WeChat",
+      "/Users/me/Documents/report.pdf",
+      "~/notes/todo.txt",
+      "C:\\Users\\me\\report.pdf",
+    ] {
+      assert!(validate_desktop_open_target(ok).is_ok(), "should allow {ok}");
+    }
+    for bad in [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "ms-msdt:/id PCWDiagnostic",
+      "smb://server/share",
+      "-a Calculator",
+      "--background",
+      "/tmp/evil.lnk",
+      "C:\\tmp\\evil.HTA",
+      "/tmp/run.sh",
+      "/Applications/Evil.app",
+    ] {
+      assert!(validate_desktop_open_target(bad).is_err(), "should block {bad}");
+    }
   }
 
   #[test]

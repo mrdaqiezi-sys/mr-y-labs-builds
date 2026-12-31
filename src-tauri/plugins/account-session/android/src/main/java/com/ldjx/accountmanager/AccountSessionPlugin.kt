@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.PersistableBundle
 import android.os.SystemClock
@@ -637,6 +639,25 @@ class AccountSessionPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
                 clipboard.setPrimaryClip(clip)
+                // D8: Cookie is a credential; auto-clear after 45s, but only if the
+                // clipboard still holds exactly this content (never wipe newer copies).
+                val copiedCookies = cookies
+                Handler(Looper.getMainLooper()).postDelayed({
+                    try {
+                        val current = clipboard.primaryClip
+                            ?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)?.coerceToText(activity)?.toString()
+                        if (current == copiedCookies) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                clipboard.clearPrimaryClip()
+                            } else {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Best-effort cleanup; never crash the host app.
+                    }
+                }, 45_000L)
                 invoke.resolve(JSObject())
             } catch (error: Throwable) {
                 invoke.reject(AccountSessionLanguage.text("复制 Cookie 失败，请稍后重试", "Failed to copy cookies. Please retry later."))

@@ -725,7 +725,7 @@ pub fn format_account_proxy(proxy: &url::Url) -> String {
 
 #[cfg(windows)]
 pub const WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS: &str =
-  "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+  "--disable-features=msWebOOUI,msPdfOOUI \
    --autoplay-policy=no-user-gesture-required \
    --disk-cache-size=33554432 --media-cache-size=16777216";
 
@@ -5298,9 +5298,9 @@ pub fn windows_manager_should_use_sw_render(base_dir: &std::path::Path) -> bool 
 #[cfg(windows)]
 pub fn windows_manager_webview_args(software_render: bool) -> String {
   if software_render {
-    "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion".to_string()
+    "--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion".to_string()
   } else {
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion".to_string()
+    "--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion".to_string()
   }
 }
 
@@ -6735,7 +6735,8 @@ mod tests {
     let url80 = parse_account_proxy("http://proxy.local:80").unwrap().unwrap();
     let args80 = windows_proxy_browser_args(&url80);
     assert!(args80.contains("--proxy-server=http://proxy.local:80"));
-    assert!(args80.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+    assert!(args80.contains("--disable-features=msWebOOUI,msPdfOOUI"));
+    assert!(!args80.contains("msSmartScreenProtection"));
     assert!(args80.contains("--autoplay-policy=no-user-gesture-required"));
 
     let ipv6 = parse_account_proxy("http://[::1]:7890").unwrap().unwrap();
