@@ -2718,6 +2718,30 @@ class AccountWebActivity : AppCompatActivity() {
         return true
     }
 
+    // User-clicked external (non-allowlisted) links must not die silently:
+    // hand them to the system browser. Account cookies are never attached
+    // here, so profile isolation is preserved.
+    private fun openExternalBrowser(rawUrl: String) {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+        val scheme = uri.scheme?.lowercase() ?: return
+        if (scheme != "http" && scheme != "https") return
+        uiHandler.post {
+            if (isFinishing || isDestroyed) return@post
+            try {
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                    },
+                )
+            } catch (_: Throwable) {
+                showDownloadStatus(
+                    AccountSessionLanguage.text("无法调用系统浏览器打开链接", "Failed to open URL in system browser"),
+                    canOpen = false, showDir = false, isError = true, autoHide = true,
+                )
+            }
+        }
+    }
+
     private fun decideMainFrameOverride(
         view: WebView,
         spec: AndroidAccountSessionSpec,
@@ -2771,11 +2795,17 @@ class AccountWebActivity : AppCompatActivity() {
                 mimeType = null,
                 isPopup = isPopup,
                 probeAttachment = probeAttachment,
+                // Only a user gesture / popup click may leave the account
+                // window; a bare server redirect stays isolated.
+                openExternalIfNotDownload = request.hasGesture() || isPopup,
             )
             return true
         }
-        if (!allowed && isPopup) {
-            destroyPopupWebView()
+        if (!allowed) {
+            // External link the user clicked: open in system browser rather
+            // than swallowing the navigation (previously: no reaction).
+            if (request.hasGesture() || isPopup) openExternalBrowser(raw)
+            if (isPopup) destroyPopupWebView()
         }
         return !allowed
     }
@@ -2789,6 +2819,7 @@ class AccountWebActivity : AppCompatActivity() {
         mimeType: String?,
         isPopup: Boolean,
         probeAttachment: Boolean = false,
+        openExternalIfNotDownload: Boolean = false,
     ) {
         if (url.isNullOrBlank()) return
         if (currentSpec !== spec || !AccountSessionCoordinator.isCurrent(spec.switchSeq, spec.viewInstanceId)) {
@@ -2832,6 +2863,7 @@ class AccountWebActivity : AppCompatActivity() {
                     refererUrl = refererUrl,
                     profileCookieManager = profileCookies,
                     probeAttachment = probeAttachment,
+                    openExternalIfNotDownload = openExternalIfNotDownload,
                 )
             }
             else -> {
@@ -2874,6 +2906,7 @@ class AccountWebActivity : AppCompatActivity() {
         refererUrl: String?,
         profileCookieManager: android.webkit.CookieManager?,
         probeAttachment: Boolean,
+        openExternalIfNotDownload: Boolean = false,
     ) {
         if (!probeAttachment) {
             showDownloadStatus(
@@ -2952,6 +2985,12 @@ class AccountWebActivity : AppCompatActivity() {
                     !contentDisp?.substringBefore(';')?.trim().equals("attachment", ignoreCase = true) &&
                     !serverMime?.substringBefore(';')?.trim().equals("application/octet-stream", ignoreCase = true)
                 ) {
+                    // Not a download: this was a user-clicked external page
+                    // link. Open it in the system browser instead of
+                    // silently dropping the click.
+                    if (openExternalIfNotDownload && sessionGen == activeSessionGeneration.get()) {
+                        openExternalBrowser(currentUrl.toString())
+                    }
                     return@execute
                 }
                 val rawName = parseContentDispositionFilename(contentDisp)
@@ -2979,6 +3018,11 @@ class AccountWebActivity : AppCompatActivity() {
             } catch (t: Throwable) {
                 if (confirmedDownload) {
                     onDownloadFailed(sessionGen, t.message ?: AccountSessionLanguage.text("网络下载失败", "Network download failed"))
+                } else if (probeAttachment && openExternalIfNotDownload && sessionGen == activeSessionGeneration.get()) {
+                    // Probe could not confirm a download (network/HTTP
+                    // error): still give the clicked link a visible
+                    // outcome via the system browser.
+                    openExternalBrowser(rawUrl)
                 }
             } finally {
                 conn?.disconnect()

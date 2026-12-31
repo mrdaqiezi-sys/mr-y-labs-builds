@@ -30973,7 +30973,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     btn.addEventListener("click", async () => {
       const url = btn.dataset.openExternal;
       if (!url) return;
-      await invoke("open_external_url", { url }).catch(() => {});
+      await invoke("open_external_url", { url }).catch((err) => {
+        showInlineNotice(t("打开链接失败：{0}", String(err)));
+      });
     });
   });
 
@@ -31976,12 +31978,19 @@ async function bootstrap(): Promise<void> {
       })();
       return;
     }
-    const anchor = target?.closest<HTMLAnchorElement>("a.md-link[href], a.group-media-file[href], a.group-media-img-link[href], .group-media-doc-ops a[href], .modal-footer a.btn[href]");
+    // Android WebView has no onCreateWindow handler, so any target=_blank
+    // anchor not intercepted here is a dead click (private-collection
+    // pc-btn, mini-btn, media "open original" links included). Intercept
+    // every http(s) anchor and route it to the system browser instead of
+    // maintaining a class whitelist that silently misses new link styles.
+    const anchor = target?.closest<HTMLAnchorElement>("a[href]");
     if (!anchor) return;
     const href = anchor.getAttribute("href") ?? "";
     if (/^https?:\/\//i.test(href)) {
       ev.preventDefault();
-      void invoke("open_external_url", { url: href });
+      void invoke("open_external_url", { url: href }).catch((err) => {
+        showInlineNotice(t("打开链接失败：{0}", String(err)));
+      });
     }
   });
 

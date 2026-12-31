@@ -1362,8 +1362,11 @@ pub async fn download_and_install_update(
 
 pub async fn open_external_url(app: &AppHandle, raw_url: &str) -> Result<(), String> {
   let parsed = Url::parse(raw_url.trim()).map_err(|_| "无效的链接地址".to_string())?;
-  if parsed.scheme() != "https" {
-    return Err("仅支持打开 HTTPS 链接".to_string());
+  // http links are user-clicked external links too; the Android plugin
+  // already accepts http/https. Rejecting http here made those clicks
+  // fail silently in the UI.
+  if parsed.scheme() != "https" && parsed.scheme() != "http" {
+    return Err("仅支持打开 http/https 链接".to_string());
   }
 
   #[cfg(desktop)]
