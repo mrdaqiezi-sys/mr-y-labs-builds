@@ -8632,7 +8632,9 @@ function processMuseCutoutAvatarAsync(rawUrl: string): void {
       }
       // Evict oldest entries only; clearing the whole cache made every
       // avatar flip back to the raw image and re-cutout on next render.
-      while (cutoutAvatarCache.size >= 64) {
+      // 256：账号多时 64 会淘汰在用头像，淘汰后先露原图黑底再抠图，
+      // 背景闪一次（#127）。
+      while (cutoutAvatarCache.size >= 256) {
         const oldest = cutoutAvatarCache.keys().next().value;
         if (oldest === undefined) break;
         cutoutAvatarCache.delete(oldest);
@@ -18952,6 +18954,24 @@ function render(): void {
     else preservedVideos.set(vk, [v]);
   });
 
+  // 头像背景闪修复（#127）：render() 全量 innerHTML 重建会重建每个头像
+  // <img>，data URL 头像需重新解码，解码间隙透明底露出列表背景，额度/
+  // 在线状态轮询一触发就闪一次。与 preservedVideos 同法：把已解码的
+  // 头像节点保活跨重渲染复用，不再重新解码。
+  const preservedAvatars = new Map<string, HTMLImageElement[]>();
+  root
+    .querySelectorAll<HTMLImageElement>(
+      "img.wx-avatar-img, img.avatar-photo, img.wx-gg-avatar-img, img.cue-stage-avatar-img, img.cue-direct-avatar"
+    )
+    .forEach((img) => {
+      const src = img.getAttribute("src");
+      if (!src || !img.complete || img.naturalWidth === 0) return;
+      const key = `${img.className}\n${src}`;
+      const queue = preservedAvatars.get(key);
+      if (queue) queue.push(img);
+      else preservedAvatars.set(key, [img]);
+    });
+
   if (isMobile) {
     syncDesktopNoticeAutoDismiss(snapshot);
     if (showMobileGroupStage) {
@@ -19183,6 +19203,23 @@ function render(): void {
       if (newVideo.style.height) oldVideo.style.height = newVideo.style.height;
       newVideo.replaceWith(oldVideo);
     });
+  }
+  if (preservedAvatars.size > 0) {
+    root
+      .querySelectorAll<HTMLImageElement>(
+        "img.wx-avatar-img, img.avatar-photo, img.wx-gg-avatar-img, img.cue-stage-avatar-img, img.cue-direct-avatar"
+      )
+      .forEach((newImg) => {
+        const src = newImg.getAttribute("src");
+        if (!src) return;
+        const oldImg = preservedAvatars.get(`${newImg.className}\n${src}`)?.shift();
+        if (!oldImg || oldImg === newImg) return;
+        // 同步兜底字等属性，节点本身（已解码位图）保活不重解码。
+        if (newImg.dataset.avatarFallback !== undefined) {
+          oldImg.dataset.avatarFallback = newImg.dataset.avatarFallback;
+        }
+        newImg.replaceWith(oldImg);
+      });
   }
   hydrateCachedMediaElements();
   if (accountInputSelection) {
